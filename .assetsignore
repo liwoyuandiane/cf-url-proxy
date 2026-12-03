@@ -1,0 +1,28 @@
+# Pages 静态资源排除表（备用部署路径专用）
+#
+# 本仓库主路径是 `wrangler pages deploy dist`：只上传 dist/ 内的
+# _worker.js + index.html 两个文件，_worker.js 由 Cloudflare 内置的
+# IGNORE_LIST 自动识别为 Advanced mode 入口、不会当静态资源发布，
+# 因此 dist/ 里不需要也不应该再放一份 .assetsignore。
+#
+# 本文件仅在「把仓库根目录直接作为 Pages 输出目录 / 连接 Git 部署」
+# 这类备用路径下生效，用于避免源码、脚本、CI 配置被当静态资源发布。
+#
+# 注意：_worker.js 绝不能列入排除表 —— 新版 Workers 上传器会把
+# 列进来的脚本判定为「不部署」。
+
+src/
+scripts/
+.github/
+dist/
+.workbuddy/
+node_modules/
+wrangler.toml
+package.json
+.gitignore
+.env
+.env.*
+*.log
+LICENSE
+README.md
+SECURITY.md

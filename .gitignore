@@ -1,0 +1,17 @@
+node_modules/
+.DS_Store
+Thumbs.db
+.wrangler/
+.dev.vars
+.env
+.env.*
+*.log
+dist/
+.workbuddy/
+
+# 编辑器 / 临时文件
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

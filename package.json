@@ -1,0 +1,34 @@
+{
+  "name": "cf-url-proxy",
+  "version": "1.1.0",
+  "description": "Cloudflare Workers / Pages 通用 URL 前缀反向代理，单一逻辑源，零运行时依赖",
+  "private": false,
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/liwoyuandiane/cf-url-proxy#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liwoyuandiane/cf-url-proxy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/liwoyuandiane/cf-url-proxy/issues"
+  },
+  "keywords": [
+    "cloudflare",
+    "cloudflare-workers",
+    "cloudflare-pages",
+    "reverse-proxy",
+    "url-proxy",
+    "download",
+    "serverless"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/build.mjs --check",
+    "test": "node scripts/test.mjs",
+    "verify": "npm run check && npm test"
+  }
+}

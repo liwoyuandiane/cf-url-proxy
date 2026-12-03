@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>文件下载服务</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: #121212; display: flex; justify-content: center; align-items: flex-start;
+         padding-top: 14vh; font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  form { display: flex; width: 526px; max-width: 90vw; height: 54px; border: 1px solid #414141; }
+  input { flex: 1; min-width: 0; padding: 0 16px; border: 0; border-right: 1px solid #414141;
+          background: #3b3b3b; color: #e6e6e6; font: inherit; outline: none; }
+  input::placeholder { color: #6f706f; }
+  button { flex: none; width: 64px; border: 0; background: #121212;
+           color: #e6e6e6; font-size: 16px; cursor: pointer; }
+  button:hover { background: #1e1e1e; color: #fff; }
+</style>
+</head>
+<body>
+<form id="f" autocomplete="off">
+  <input id="u" placeholder="请输入下载链接" aria-label="下载链接" spellcheck="false">
+  <button type="submit" aria-label="跳转">→</button>
+</form>
+<script>
+  document.getElementById('f').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = document.getElementById('u').value.trim();
+    if (!v) return;
+    // 只接受 http/https 完整链接或裸域名；ftp://、javascript: 等一律忽略，
+    // 避免把它们静默当成 https 域名代理出去。
+    var m = /^([a-z][a-z0-9+.-]*):/i.exec(v);
+    if (m && !/^\d/.test(v.slice(m[0].length))) {
+      var s = m[1].toLowerCase();
+      if (s !== 'http' && s !== 'https') return;
+    }
+    var i = v.indexOf('://');
+    var rest = (i === -1 ? v : v.slice(i + 3)).replace(/^\/+/, '');
+    if (!rest) return;
+    var w = window.open('/' + rest, '_blank', 'noopener,noreferrer');
+    if (!w) { location.href = '/' + rest; }
+  });
+</script>
+</body>
+</html>

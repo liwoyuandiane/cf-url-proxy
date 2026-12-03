@@ -1,0 +1,295 @@
+// Cloudflare Workers / Pages · 通用 URL 前缀反向代理
+// 单一逻辑源：本文件 + index.html 经 scripts/build.mjs 注入首页后生成根目录 _worker.js。
+// 一份生成物同时用于三种部署：Pages Advanced mode 入口 / Worker 编辑器粘贴 / wrangler.toml main。
+//
+// 环境变量（全部可选，留空即零配置可跑）：
+//   HOME_TITLE     首页 <title>，默认取 index.html 内的标题
+//   ALLOWED_HOSTS  逗号分隔的上游域名白名单，支持 *.example.com；留空 = 不限制
+//   CORS           填 "0" 关闭自动添加的 CORS 响应头
+//   DEBUG          填 "1" 时把未捕获异常的堆栈返回给客户端（排错用，生产勿开）
+
+const HOME_HTML = "__HOME_HTML__";
+
+// 逐跳头 / CF 注入头 / 凭据头 / 来源标识：不透传，否则上游拿到错误 Host、
+// 泄露访客信息，或让上游的防盗链 / CORS 校验误判。
+const DROP_HEADERS = [
+  'host', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+  'te', 'trailer', 'transfer-encoding', 'upgrade',
+  'cookie', 'referer', 'origin', 'forwarded', 'via',
+  'cf-connecting-ip', 'cf-ipcountry', 'cf-ray', 'cf-visitor', 'cf-worker',
+  'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-real-ip',
+];
+
+// 上游响应里不该原样交还浏览器的头：
+//   set-cookie / clear-site-data 会污染代理域名下的会话与存储；
+//   CSP / X-Frame-Options 会挡住被代理内容里的资源加载。
+const DROP_RESPONSE_HEADERS = [
+  'set-cookie', 'clear-site-data',
+  'content-security-policy', 'content-security-policy-report-only',
+  'x-frame-options',
+];
+
+const PROXY_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+// ---------------------------------------------------------------- SSRF 防护
+// WHATWG URL 会把十进制 / 八进制 / 十六进制 IPv4（2130706433、0177.0.0.1、
+// 0x7f000001）统一规范化成点分十进制，所以这里只需判断规范化后的 hostname。
+function parseIPv4(h) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return null;
+  const p = m.slice(1).map(Number);
+  return p.some((n) => n > 255) ? null : p;
+}
+
+function isPrivateIPv4(p) {
+  const [a, b, c, d] = p;
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||      // 100.64.0.0/10 CGNAT（含阿里云元数据 100.100.100.200）
+    (a === 169 && b === 254) ||                 // 链路本地 / AWS、Azure 元数据
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    (a === 255 && b === 255 && c === 255 && d === 255);
+}
+
+// 把 IPv6 文本展开成 8 个 16 位整数组，支持 `::` 压缩与尾部 IPv4。
+function ipv6Groups(s) {
+  let extra = [];
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (v4) {
+    const p = parseIPv4(v4[0]);
+    if (!p) return null;
+    extra = [(p[0] << 8) | p[1], (p[2] << 8) | p[3]];
+    s = s.slice(0, v4.index);
+  }
+  const dc = s.indexOf('::');
+  let head = [], tail = [];
+  if (dc >= 0) {
+    if (s.indexOf('::', dc + 2) >= 0) return null;
+    head = s.slice(0, dc).split(':').filter(Boolean);
+    tail = s.slice(dc + 2).split(':').filter(Boolean);
+  } else {
+    head = s.split(':').filter(Boolean);
+  }
+  const num = (x) => (/^[0-9a-f]{1,4}$/i.test(x) ? parseInt(x, 16) : NaN);
+  const h = head.map(num), t = tail.map(num);
+  if ([...h, ...t].some(Number.isNaN)) return null;
+  if (dc >= 0) {
+    const missing = 8 - h.length - t.length - extra.length;
+    if (missing < 1) return null;
+    return [...h, ...Array(missing).fill(0), ...t, ...extra];
+  }
+  const g = [...h, ...extra];
+  return g.length === 8 ? g : null;
+}
+
+function isPrivateIPv6(g) {
+  const [a, b, c, d, e, f, x, y] = g;
+  if (g.every((n) => n === 0)) return true;                       // ::
+  if (!a && !b && !c && !d && !e && !f && !x && y === 1) return true; // ::1
+  if ((a & 0xfe00) === 0xfc00) return true;                       // fc00::/7 ULA
+  if ((a & 0xffc0) === 0xfe80) return true;                       // fe80::/10 link-local
+  if ((a & 0xff00) === 0xff00) return true;                       // ff00::/8 multicast
+  if (a === 0x2001 && b === 0x0db8) return true;                  // 2001:db8::/32 文档地址
+  // ::ffff:a.b.c.d（IPv4-mapped）与 ::a.b.c.d（IPv4-compatible）：按内嵌 IPv4 判定
+  if (!a && !b && !c && !d && !e && (f === 0 || f === 0xffff)) {
+    return isPrivateIPv4([(x >> 8) & 255, x & 255, (y >> 8) & 255, y & 255]);
+  }
+  return false;
+}
+
+function isPrivate(host) {
+  // URL.hostname 对 IPv6 会带方括号，可能附带 %25zone 区域标识
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  if (!h) return true;
+  if (h === 'localhost' || h === 'metadata.goog' || h === 'instance-data' ||
+      /\.(localhost|local|internal|test|example|invalid|onion|arpa)$/.test(h) ||
+      h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') ||
+      h.endsWith('.test') || h.endsWith('.example') || h.endsWith('.invalid') ||
+      h.endsWith('.onion') || h.endsWith('.home.arpa')) return true;
+  const p4 = parseIPv4(h);
+  if (p4) return isPrivateIPv4(p4);
+  if (h.includes(':')) {
+    const g = ipv6Groups(h);
+    return g ? isPrivateIPv6(g) : true; // 解析不了的 IPv6 一律拒绝，保守优先
+  }
+  return false;
+}
+
+function allowed(host, rules) {
+  if (!rules.length) return true;
+  return rules.some((r) => r.startsWith('*.')
+    ? (host === r.slice(2) || host.endsWith('.' + r.slice(2)))
+    : host === r);
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+}
+
+function homeResponse(title) {
+  // 无配置时原样返回注入的首页，保证 index.html 与线上首页逐字节一致
+  const html = title
+    ? HOME_HTML.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + escapeHtml(title) + '</title>')
+    : HOME_HTML;
+  return new Response(html, {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-robots-tag': 'noindex, nofollow',
+    },
+  });
+}
+
+function corsHeaders(env) {
+  const h = {
+    'access-control-allow-methods': 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS',
+    'access-control-allow-headers': '*',
+    'access-control-expose-headers': '*',
+    'access-control-max-age': '86400',
+  };
+  if (env.CORS !== '0') h['access-control-allow-origin'] = '*';
+  return h;
+}
+
+// 把上游 3xx 的 Location 改回代理路径，避免浏览器跳出代理直连上游。
+function proxyPath(location, base) {
+  try {
+    const p = new URL(location, base);
+    if (p.protocol !== 'https:' && p.protocol !== 'http:') return null;
+    return '/' + p.host + p.pathname + p.search;
+  } catch {
+    return null;
+  }
+}
+
+export default {
+  async fetch(request, env = {}) {
+    // 最外层兜底：运行时异常转成可读文本，避免 Cloudflare 返回 Error 1101 白屏
+    try {
+      const u = new URL(request.url);
+
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders(env) });
+      }
+
+      if (u.pathname === '/' || u.pathname === '/index.html') {
+        // 显式配置 HOME_TITLE 时以内嵌首页为准，否则静态 index.html 里的标题会覆盖配置
+        if (env.HOME_TITLE) return homeResponse(env.HOME_TITLE);
+        if (typeof env.ASSETS?.fetch === 'function') {
+          const r = await env.ASSETS.fetch(request).catch((e) => {
+            console.warn('ASSETS.fetch failed, fallback to inline home:', e?.message || String(e));
+            return null;
+          });
+          if (r && r.status === 200 && /text\/html/i.test(r.headers.get('content-type') || '')) {
+            const h = new Headers(r.headers);
+            h.set('x-robots-tag', 'noindex, nofollow');
+            return new Response(r.body, { status: r.status, headers: h });
+          }
+        }
+        return homeResponse();
+      }
+
+      // 浏览器自动请求不能当成上游域名去代理
+      if (u.pathname === '/favicon.ico') return new Response(null, { status: 204 });
+      if (u.pathname === '/robots.txt') {
+        return new Response('User-agent: *\nDisallow: /\n', {
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'x-robots-tag': 'noindex, nofollow',
+          },
+        });
+      }
+      if (!PROXY_METHODS.includes(request.method)) {
+        return new Response('method not allowed', { status: 405 });
+      }
+
+      // 路径首段即上游域名；兼容 /https://host/x 与 /http:/host/x 两种写法
+      const raw = (u.pathname.slice(1) + u.search).replace(/^(https?):\/*/i, '$1://');
+      const target = /^https?:\/\//i.test(raw) ? raw : 'https://' + raw;
+
+      let t;
+      try { t = new URL(target); } catch { return new Response('链接格式不对', { status: 400 }); }
+      if (t.protocol !== 'https:' && t.protocol !== 'http:') return new Response('只支持 http/https', { status: 400 });
+      if (t.hostname === u.hostname || isPrivate(t.hostname)) return new Response('目标不允许', { status: 403 });
+
+      const rules = String(env.ALLOWED_HOSTS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      if (!allowed(t.hostname.toLowerCase(), rules)) return new Response('域名不在白名单', { status: 403 });
+
+      const headers = new Headers(request.headers);
+      DROP_HEADERS.forEach((k) => headers.delete(k));
+      // Cloudflare 未来新增的注入头同样不该到达上游
+      for (const k of [...headers.keys()]) if (k.startsWith('cf-')) headers.delete(k);
+      // 要求上游返回未压缩内容：Workers 会自动解压响应体，若上游仍声明
+      // content-encoding / content-length，浏览器会二次解压或等不到完整长度。
+      headers.set('accept-encoding', 'identity');
+
+      const init = { method: request.method, headers, redirect: 'manual' };
+      if (!['GET', 'HEAD'].includes(request.method) && request.body) {
+        init.body = request.body;
+        // undici / Node 18+ 在 body 为 ReadableStream 时必须声明 duplex；
+        // Workers 运行时忽略该字段，两种环境都能正确转发请求体。
+        init.duplex = 'half';
+      }
+
+      let upstream;
+      try {
+        upstream = await fetch(new Request(t.href, init));
+      } catch (e) {
+        return new Response('上游拉取失败：' + (e?.message || String(e)), { status: 502 });
+      }
+
+      const out = new Headers(upstream.headers);
+      DROP_RESPONSE_HEADERS.forEach((k) => out.delete(k));
+
+      const loc = out.get('location');
+      if (loc && upstream.status >= 300 && upstream.status < 400) {
+        const rewritten = proxyPath(loc, t.href);
+        if (rewritten) out.set('location', rewritten);
+        else out.delete('location'); // javascript: / data: 等危险协议直接丢弃
+      }
+      // 兜底：上游无视 identity 仍返回压缩时，清掉编码与长度，避免响应体错乱
+      if (out.has('content-encoding')) {
+        out.delete('content-encoding');
+        out.delete('content-length');
+      }
+      if (env.CORS !== '0') {
+        out.set('access-control-allow-origin', '*');
+        out.set('access-control-expose-headers', '*');
+      }
+      out.set('x-robots-tag', 'noindex, nofollow');
+
+      const noBody = [204, 205, 304].includes(upstream.status) || request.method === 'HEAD';
+      return new Response(noBody ? null : upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers: out,
+      });
+    } catch (e) {
+      const stack = e && (e.stack || e.message) ? (e.stack || e.message) : String(e);
+      console.error('[cf-url-proxy] unhandled error:', stack);
+      // 默认不把内部堆栈暴露给公网；排错时在 CF 变量里设 DEBUG=1
+      const detail = env.DEBUG === '1' ? '\n\n' + stack : '';
+      return new Response(
+        'Worker 运行出错，请稍后重试。' + detail,
+        { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } }
+      );
+    }
+  },
+};
+
+/* 说明
+ * 1. 路径 /目标域名/路径 还原为 https://目标域名/路径，query 原样拼接。
+ * 2. 回源固定 redirect: 'manual'，3xx 由 proxyPath 改写 Location 后交还浏览器，
+ *    浏览器继续请求本站路径形成链式代理，下载不会中途跳到上游。
+ * 3. Range 等请求头原样透传（仅删除 DROP_HEADERS），因此支持断点续传。
+ * 4. Pages Advanced mode 会注入 env.ASSETS：根路径优先转发静态 index.html，
+ *    ASSETS 不可用 / 非 HTML / 抛错时回退内嵌首页；纯 Worker 部署没有该绑定。
+ * 5. 三种部署共用根目录 _worker.js，它是本文件注入 index.html 后的产物；
+ *    修改逻辑或首页后必须运行 npm run build 重新生成，CI 会校验同步。
+ */

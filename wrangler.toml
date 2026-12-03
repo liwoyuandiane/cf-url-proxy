@@ -1,0 +1,13 @@
+name = "cf-url-proxy"
+main = "_worker.js"
+compatibility_date = "2026-12-03"
+
+# 自定义域：Dashboard → Workers & Pages → 你的 Worker → Settings → Triggers → Add Custom Domain
+
+# 运行时变量也可以在 Dashboard → Settings → Variables 里配，或取消注释写进本文件。
+# 部署凭证（CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）只放 GitHub Secrets，绝不写在这里。
+# [vars]
+# HOME_TITLE = "文件下载服务"
+# ALLOWED_HOSTS = "github.com,raw.githubusercontent.com,*.githubusercontent.com"
+# CORS = "0"
+# DEBUG = "1"      # 排错用：把异常堆栈返回给客户端，生产环境勿开

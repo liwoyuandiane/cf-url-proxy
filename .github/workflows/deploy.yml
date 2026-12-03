@@ -1,0 +1,73 @@
+name: Deploy to Cloudflare
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 部署不取消、按序排队，避免连续 push 造成 two jobs 互相覆盖
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # 先校验入库产物，再生成 Pages 目录；顺序反了会让同步校验失效
+      - name: 校验入库产物与源码同步
+        run: node scripts/build.mjs --check
+      - name: 生成 Pages 部署目录并确认产物未被改动
+        run: |
+          node scripts/build.mjs
+          git diff --exit-code -- _worker.js
+      - name: 语法检查
+        run: |
+          node --check _worker.js
+          node --check src/worker.js
+          node --check scripts/build.mjs
+          node --check scripts/test.mjs
+      - name: 运行自检
+        run: node scripts/test.mjs
+
+  deploy-worker:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: 部署 Cloudflare Workers
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
+
+  deploy-pages:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: 生成 Pages 部署目录 dist/
+        run: node scripts/build.mjs
+      - name: 部署 Cloudflare Pages
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT || 'cf-url-proxy' }} --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}

@@ -1,0 +1,344 @@
+// 纯逻辑自检：mock fetch 顶替回源，不需要 Cloudflare 账号或网络。
+// 运行：npm test（或 node scripts/test.mjs）
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import worker from '../_worker.js';
+
+const HOME = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+
+const DEFAULT_RESPONDER = () => new Response('upstream-body', {
+  status: 200,
+  headers: { 'content-type': 'text/plain' },
+});
+let responder = DEFAULT_RESPONDER;
+let captured = null;
+
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (req, init) => {
+  captured = { url: req.url, method: req.method, headers: new Headers(req.headers), init };
+  return responder(req, init);
+};
+
+const req = (path, headers = {}, init = {}) =>
+  new Request('https://down.example.com' + path, { headers, ...init });
+let passed = 0;
+const ok = (name) => { console.log('  ✓ ' + name); passed++; };
+
+// 真实执行首页内联脚本，验证「输入链接 → 新窗口」的完整交互
+function runHome(input, popupBlocked = false) {
+  const code = HOME.match(/<script>([\s\S]*?)<\/script>/)[1];
+  let opened = null, href = null, handler = null, prevented = false;
+  const inputEl = { value: input };
+  const document = {
+    getElementById: (id) => id === 'u' ? inputEl : { addEventListener: (ev, fn) => { handler = fn; } },
+  };
+  const window = { open: (url, target, feat) => { opened = { url, target, feat }; return popupBlocked ? null : {}; } };
+  const location = { set href(v) { href = v; } };
+  new Function('document', 'window', 'location', code)(document, window, location);
+  handler({ preventDefault() { prevented = true; } });
+  return { opened, href, prevented };
+}
+
+try {
+  console.log('\n[首页]');
+  let res = await worker.fetch(req('/'), {});
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  const home = await res.text();
+  assert.equal(home, HOME);
+  assert.match(home, /请输入下载链接/);
+  ok('根路径返回首页，内容与 index.html 逐字节一致，并带 noindex');
+
+  const inline = home.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(inline, '首页应有内联脚本');
+  assert.doesNotThrow(() => new Function(inline[1]), '内联脚本必须语法有效');
+  assert.match(inline[1], /window\.open/);
+  assert.match(inline[1], /_blank/);
+  assert.match(inline[1], /noreferrer/);
+  assert.match(home, /name="referrer" content="no-referrer"/);
+  ok('内联交互脚本语法有效，新窗口同时带 noopener + noreferrer，页面禁用 referrer');
+
+  for (const token of ['#121212', '#3b3b3b', '#414141', '#6f706f', '526px', '54px', '14vh', '64px']) {
+    assert.ok(home.includes(token), `首页缺少截图参数 ${token}`);
+  }
+  ok('首页样式对齐截图（配色 / 526×54 / 距顶 14vh / 64px 按钮）');
+
+  const homeCases = [
+    ['https://example.com/a.zip', '/example.com/a.zip'],
+    ['example.com/a.zip', '/example.com/a.zip'],
+    ['https://raw.githubusercontent.com/a/b.json?x=1', '/raw.githubusercontent.com/a/b.json?x=1'],
+    ['https://example.com/', '/example.com/'],
+    ['example.com:8080/x', '/example.com:8080/x'],
+    ['//example.com/x', '/example.com/x'],
+  ];
+  for (const [input, expect] of homeCases) {
+    const r = runHome(input);
+    assert.equal(r.opened && r.opened.url, expect, `输入 ${input} 应跳到 ${expect}`);
+    assert.equal(r.opened.target, '_blank');
+    assert.equal(r.prevented, true);
+  }
+  ok('首页交互：6 种合法输入均在新窗口打开正确的代理路径');
+
+  for (const bad of ['   ', 'ftp://example.com/x', 'javascript:alert(1)', 'mailto:a@b.com', 'data:text/html,x']) {
+    const r = runHome(bad);
+    assert.equal(r.opened, null, `非法输入 ${bad} 不应跳转`);
+    assert.equal(r.href, null);
+  }
+  ok('首页交互：空输入与非 http(s) 协议不跳转，不静默改协议');
+
+  const blocked = runHome('example.com/x', true);
+  assert.equal(blocked.opened.url, '/example.com/x');
+  assert.equal(blocked.href, '/example.com/x');
+  ok('首页交互：弹窗被浏览器拦截时当前页兜底跳转');
+
+  res = await worker.fetch(req('/index.html'), {});
+  assert.equal(await res.text(), HOME);
+  ok('/index.html 同样返回首页');
+
+  res = await worker.fetch(req('/'), { HOME_TITLE: '自定义标题XYZ' });
+  assert.match(await res.text(), /<title>自定义标题XYZ<\/title>/);
+  ok('HOME_TITLE 覆盖首页标题');
+
+  res = await worker.fetch(req('/'), { HOME_TITLE: `<script>alert(1)</script>"'` });
+  const xss = await res.text();
+  assert.match(xss, /<title>&lt;script&gt;alert\(1\)&lt;\/script&gt;&quot;&#39;<\/title>/);
+  assert.ok(!xss.includes('<title><script>'));
+  ok('HOME_TITLE 转义 & < > " \'，无标签注入');
+
+  console.log('\n[反向代理]');
+  responder = DEFAULT_RESPONDER;
+  res = await worker.fetch(req('/raw.githubusercontent.com/user/repo/main/index.json?x=1', {
+    host: 'down.example.com', cookie: 'session=secret', 'cf-ray': 'abc123',
+    'cf-ipcity': 'Beijing', referer: 'https://down.example.com/', origin: 'https://down.example.com',
+    forwarded: 'for=1.2.3.4', via: '1.1 proxy',
+    range: 'bytes=0-99', 'user-agent': 'curl/8',
+  }), {});
+  assert.equal(res.status, 200);
+  assert.equal(captured.url, 'https://raw.githubusercontent.com/user/repo/main/index.json?x=1');
+  assert.equal(captured.headers.get('range'), 'bytes=0-99');
+  assert.equal(captured.headers.get('accept-encoding'), 'identity');
+  for (const k of ['host', 'cookie', 'cf-ray', 'cf-ipcity', 'referer', 'origin', 'forwarded', 'via']) {
+    assert.equal(captured.headers.get(k), null, `请求头 ${k} 必须清理`);
+  }
+  ok('路径首段还原上游 URL + Range 透传 + 敏感头/来源头清理 + 强制 identity 编码');
+
+  res = await worker.fetch(req('/https://example.com/a?b=1'), {});
+  assert.equal(captured.url, 'https://example.com/a?b=1');
+  ok('兼容 /https://host/path 完整链接写法');
+
+  res = await worker.fetch(req('/http:/example.com/a'), {});
+  assert.equal(captured.url, 'http://example.com/a');
+  ok('兼容 /http:/host/path 单斜杠写法');
+
+  res = await worker.fetch(req('/example.com/x', {}, { method: 'HEAD' }), {});
+  assert.equal(captured.method, 'HEAD');
+  assert.equal(res.status, 200);
+  assert.equal(res.body, null);
+  ok('HEAD 请求方法正确透传且响应不带 body');
+
+  responder = async (r) => new Response(await r.text(), { status: 200 });
+  res = await worker.fetch(req('/example.com/upload', { 'content-type': 'text/plain' }, {
+    method: 'POST', body: 'payload-123',
+  }), {});
+  assert.equal(captured.method, 'POST');
+  assert.equal(await res.text(), 'payload-123');
+  ok('POST 请求体经 duplex:half 完整转发（修复 ReadableStream 报错）');
+
+  responder = () => new Response(null, {
+    status: 302, headers: { location: 'https://objects.githubusercontent.com/abc?sig=1' },
+  });
+  res = await worker.fetch(req('/github.com/owner/repo/releases/download/v1/app.zip'), {});
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), '/objects.githubusercontent.com/abc?sig=1');
+  ok('上游 302 绝对 Location 改写回代理路径');
+
+  responder = () => new Response(null, { status: 301, headers: { location: '/next/page' } });
+  res = await worker.fetch(req('/example.com/a/b'), {});
+  assert.equal(res.headers.get('location'), '/example.com/next/page');
+  ok('相对 Location 正确改写');
+
+  responder = () => new Response(null, { status: 302, headers: { location: '//cdn.example.com/next' } });
+  res = await worker.fetch(req('/example.com/a'), {});
+  assert.equal(res.headers.get('location'), '/cdn.example.com/next');
+  ok('协议相对 Location（//host/path）正确改写');
+
+  responder = () => new Response(null, { status: 302, headers: { location: 'javascript:alert(1)' } });
+  res = await worker.fetch(req('/example.com/x'), {});
+  assert.equal(res.headers.get('location'), null);
+  ok('危险协议 Location 直接丢弃，避免协议注入');
+
+  responder = () => { throw new Error('boom'); };
+  res = await worker.fetch(req('/example.com/x'), {});
+  assert.equal(res.status, 502);
+  assert.match(await res.text(), /boom/);
+  ok('回源失败返回 502 且带上游错误上下文');
+
+  responder = () => new Response(null, { status: 204 });
+  res = await worker.fetch(req('/example.com/x'), {});
+  assert.equal(res.status, 204);
+  assert.equal(res.body, null);
+  ok('204 / 205 / 304 不构造响应体');
+
+  responder = () => new Response('ok', { status: 200, headers: {
+    'content-type': 'text/plain',
+    'content-security-policy': "default-src 'self'",
+    'content-security-policy-report-only': "default-src 'self'",
+    'x-frame-options': 'DENY',
+    'set-cookie': 'sid=1; Domain=upstream.com',
+    'clear-site-data': '"cookies"',
+    'content-length': '2',
+  } });
+  res = await worker.fetch(req('/example.com/x'), {});
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.equal(res.headers.get('access-control-expose-headers'), '*');
+  assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.equal(res.headers.get('content-length'), '2');
+  for (const k of ['content-security-policy', 'content-security-policy-report-only',
+                   'x-frame-options', 'set-cookie', 'clear-site-data']) {
+    assert.equal(res.headers.get(k), null, `响应头 ${k} 必须清理`);
+  }
+  ok('CORS/暴露头/noindex 齐备，剥离上游 CSP、X-Frame-Options、Set-Cookie、Clear-Site-Data');
+
+  responder = () => new Response('ok', { status: 200, headers: {
+    'content-encoding': 'gzip', 'content-length': '999', 'content-type': 'text/plain',
+  } });
+  res = await worker.fetch(req('/example.com/x'), {});
+  assert.equal(res.headers.get('content-encoding'), null);
+  assert.equal(res.headers.get('content-length'), null);
+  ok('上游仍返回压缩时清掉 encoding/length，避免浏览器二次解压或长度不符');
+
+  res = await worker.fetch(req('/example.com/x'), { CORS: '0' });
+  assert.equal(res.headers.get('access-control-allow-origin'), null);
+  assert.equal(res.headers.get('access-control-expose-headers'), null);
+  ok('CORS=0 可关闭自动 CORS 头（含 expose-headers）');
+
+  res = await worker.fetch(req('/www.baidu.com/'), { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' });
+  assert.equal(res.status, 403);
+  res = await worker.fetch(req('/raw.githubusercontent.com/a/b.json'), { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' });
+  assert.equal(res.status, 200);
+  res = await worker.fetch(req('/github.com/x'), { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' });
+  assert.equal(res.status, 200);
+  ok('ALLOWED_HOSTS 精确匹配并支持通配子域');
+
+  res = await worker.fetch(req('/down.example.com/x'), {});
+  assert.equal(res.status, 403);
+  ok('拒绝代理自身域名，避免回环');
+
+  res = await worker.fetch(req('/javascript:alert(1)'), {});
+  assert.equal(res.status, 400);
+  ok('非法目标 URL 返回 400');
+
+  res = await worker.fetch(req('/example.com/x', {}, { method: 'PROPFIND' }), {});
+  assert.equal(res.status, 405);
+  ok('不在白名单的 HTTP 方法返回 405');
+
+  res = await worker.fetch(req('/', {}, { method: 'OPTIONS' }), {});
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.equal(res.headers.get('access-control-allow-methods'), 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+  assert.equal(res.headers.get('access-control-expose-headers'), '*');
+  ok('OPTIONS 预检返回 204 + 完整 CORS 头');
+
+  res = await worker.fetch(req('/', {}, { method: 'OPTIONS' }), { CORS: '0' });
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-origin'), null);
+  ok('CORS=0 下预检也不返回 ACAO');
+
+  res = await worker.fetch(req('/favicon.ico'), {});
+  assert.equal(res.status, 204);
+  res = await worker.fetch(req('/robots.txt'), {});
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.match(await res.text(), /Disallow: \//);
+  ok('favicon / robots 不被误当上游域名');
+
+  console.log('\n[SSRF 防护]');
+  responder = DEFAULT_RESPONDER;
+  const blockedHosts = [
+    '127.0.0.1', '10.0.0.1', '192.168.1.1', '172.16.0.1', '172.31.255.1',
+    '169.254.169.254', '0.0.0.1', '100.64.0.1', '100.100.100.200',
+    '192.0.2.1', '198.18.0.1', '198.51.100.1', '203.0.113.1',
+    '224.0.0.1', '255.255.255.255',
+    '2130706433', '0x7f000001', '0177.0.0.1',
+    'localhost', 'foo.localhost', 'foo.local', 'foo.internal',
+    'foo.test', 'foo.example', 'foo.invalid', 'metadata.goog',
+    '[::1]', '[::]', '[fc00::1]', '[fd12:3456::1]', '[fe80::1]', '[ff02::1]',
+    '[::ffff:7f00:1]', '[::ffff:127.0.0.1]',
+  ];
+  for (const h of blockedHosts) {
+    res = await worker.fetch(req('/' + h + '/x'), {});
+    assert.equal(res.status, 403, `${h} 应被拒绝`);
+  }
+  ok(`拒绝 ${blockedHosts.length} 种内网/保留/元数据/变体地址（含 IPv6 ULA、link-local、IPv4-mapped、十进制 IP）`);
+
+  // IPv6 zone 标识符不属于合法 URL host，由 URL 解析层直接 400 拒绝
+  res = await worker.fetch(req('/[fe80::1%25eth0]/x'), {});
+  assert.equal(res.status, 400);
+  ok('非法 IPv6 zone 标识符由 URL 解析层拒绝');
+
+  for (const h of ['example.com', 'raw.githubusercontent.com', '8.8.8.8', '[2606:4700::1111]']) {
+    res = await worker.fetch(req('/' + h + '/x'), {});
+    assert.equal(res.status, 200, `${h} 不应被误拦`);
+  }
+  ok('公网域名与公网 IP 不被误拦，代理主功能不受影响');
+
+  console.log('\n[环境变量 / Pages Advanced mode]');
+  let assetHit = false;
+  const assetsEnv = {
+    ASSETS: {
+      fetch: async () => {
+        assetHit = true;
+        return new Response('static-index', { status: 200, headers: { 'content-type': 'text/html' } });
+      },
+    },
+  };
+  res = await worker.fetch(req('/'), assetsEnv);
+  assert.equal(assetHit, true);
+  assert.equal(await res.text(), 'static-index');
+  assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  ok('Pages：根路径转发给 env.ASSETS 并补 noindex');
+
+  assetHit = false;
+  res = await worker.fetch(req('/raw.githubusercontent.com/a/b.json'), assetsEnv);
+  assert.equal(res.status, 200);
+  assert.equal(assetHit, false);
+  ok('Pages：代理路径不误走静态资源');
+
+  res = await worker.fetch(req('/'), {
+    ASSETS: { fetch: async () => new Response('not-html', { status: 200, headers: { 'content-type': 'text/plain' } }) },
+  });
+  assert.equal(await res.text(), HOME);
+  ok('Pages：ASSETS 非 HTML 时回退内嵌首页');
+
+  res = await worker.fetch(req('/'), {
+    ASSETS: { fetch: async () => { throw new Error('assets down'); } },
+  });
+  assert.equal(await res.text(), HOME);
+  ok('Pages：ASSETS 抛错时回退内嵌首页');
+
+  assetHit = false;
+  res = await worker.fetch(req('/'), { ...assetsEnv, HOME_TITLE: '配置了标题' });
+  assert.equal(assetHit, false);
+  assert.match(await res.text(), /<title>配置了标题<\/title>/);
+  ok('HOME_TITLE 优先于 ASSETS，配置一定生效');
+
+  console.log('\n[运行时兜底 / DEBUG]');
+  const badReq = () => ({ url: 'not a url', method: 'GET', headers: new Headers() });
+  res = await worker.fetch(badReq(), {});
+  assert.equal(res.status, 500);
+  const safe = await res.text();
+  assert.match(safe, /Worker 运行出错/);
+  assert.ok(!safe.includes('TypeError') && !safe.includes('\n    at '), '默认不应泄露异常堆栈');
+  ok('未预期异常转成可读文本，避免 Error 1101 白屏且不泄露堆栈');
+
+  res = await worker.fetch(badReq(), { DEBUG: '1' });
+  assert.equal(res.status, 500);
+  assert.match(await res.text(), /TypeError|Invalid URL/);
+  ok('DEBUG=1 时才输出异常堆栈，便于线上排错');
+
+  console.log(`\n全部 ${passed} 项通过 ✅`);
+} finally {
+  globalThis.fetch = realFetch;
+}
