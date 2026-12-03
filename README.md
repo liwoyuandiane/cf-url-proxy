@@ -124,6 +124,7 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 | `wrangler.toml` | Wrangler 部署配置（name / main / compatibility_date） |
 | `.assetsignore` | Pages 静态资源排除表，仅备用部署路径（以仓库根为输出目录）需要；主路径 `pages deploy dist` 用不到 |
 | `.gitignore` | 排除 `node_modules/`、`dist/`、`.wrangler/`、`.workbuddy/`、`.env*` 等 |
+| `.gitattributes` | 强制文本文件入库/检出均为 LF；`_worker.js` 是逐字节校验的入库产物，CRLF 会误报不同步 |
 | `.github/workflows/` | CI 与自动部署工作流 |
 | `SECURITY.md` | 安全边界、已知限制、滥用与漏洞披露 |
 | `LICENSE` / `README.md` | MIT 协议与本文档 |
@@ -203,6 +204,7 @@ npm run verify    # check + test，提交前跑一次
 | 10 | P2 | `package.json` 补 repository / homepage / bugs / keywords / `verify` 脚本；`.gitignore` 补 `.env*` 与编辑器目录 |
 | 11 | P2 | 新增 `SECURITY.md`、`.github/dependabot.yml`；两 workflow 加 `concurrency` / `timeout-minutes`，修掉重复 build |
 | 12 | P2 | `.assetsignore` 注释澄清作用范围；README 补同类项目对比、优化记录、DEBUG 说明，自检基线 31 → 40 |
+| 13 | P1 | 新增 `.gitattributes` 锁定 LF：Windows 全局 `core.autocrlf=true` 会在检出时把 `_worker.js` 转成 CRLF，令 `build.mjs --check` 的逐字节比对与 CI 的 `git diff --exit-code` 误报产物不同步 |
 
 ## 仓库
 
