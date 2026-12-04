@@ -63,6 +63,10 @@ try {
   assert.match(home, /name="referrer" content="no-referrer"/);
   ok('内联交互脚本语法有效，新窗口带 noopener + noreferrer，旧窗口不跳转');
 
+  assert.match(inline[1], /noopener/);
+  assert.match(home, /name="referrer" content="no-referrer"/);
+  ok('首页新窗口显式带 noopener，且页面禁用 referrer');
+
   for (const token of ['#121212', '#3b3b3b', '#414141', '#6f706f', '526px', '54px', '14vh', '64px']) {
     assert.ok(home.includes(token), `首页缺少截图参数 ${token}`);
   }
@@ -104,6 +108,10 @@ try {
   assert.match(await res.text(), /<title>自定义标题XYZ<\/title>/);
   ok('HOME_TITLE 覆盖首页标题');
 
+  res = await worker.fetch(req('/'), { HOME_TITLE: '' });
+  assert.equal(await res.text(), HOME);
+  ok('HOME_TITLE 为空字符串时回退原首页标题');
+
   res = await worker.fetch(req('/'), { HOME_TITLE: `<script>alert(1)</script>"'` });
   const xss = await res.text();
   assert.match(xss, /<title>&lt;script&gt;alert\(1\)&lt;\/script&gt;&quot;&#39;<\/title>/);
@@ -127,6 +135,23 @@ try {
   }
   ok('路径首段还原上游 URL + Range 透传 + 敏感头/来源头清理 + 强制 identity 编码');
 
+  const allDropped = [
+    'host', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+    'te', 'trailer', 'transfer-encoding', 'upgrade',
+    'cookie', 'referer', 'origin', 'forwarded', 'via',
+    'cf-connecting-ip', 'cf-ipcountry', 'cf-ray', 'cf-visitor', 'cf-worker',
+    'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-real-ip',
+  ];
+  const dirty = {};
+  for (const k of allDropped) dirty[k] = 'leak-value';
+  dirty['cf-custom-injected'] = 'leak-value';
+  res = await worker.fetch(req('/example.com/x', dirty), OPEN);
+  for (const k of [...allDropped, 'cf-custom-injected']) {
+    assert.equal(captured.headers.get(k), null, `请求头 ${k} 必须清理`);
+  }
+  assert.equal(captured.headers.get('accept-encoding'), 'identity');
+  ok(`逐项校验 ${allDropped.length} 个删除头 + cf-* 通配前缀，无敏感头泄漏`);
+
   res = await worker.fetch(req('/https://example.com/a?b=1'), OPEN);
   assert.equal(captured.url, 'https://example.com/a?b=1');
   ok('兼容 /https://host/path 完整链接写法');
@@ -148,6 +173,24 @@ try {
   assert.equal(captured.method, 'POST');
   assert.equal(await res.text(), 'payload-123');
   ok('POST 请求体经 duplex:half 完整转发（修复 ReadableStream 报错）');
+
+  for (const [method, body] of [['PUT', 'put-body'], ['PATCH', 'patch-body'], ['DELETE', 'del-body']]) {
+    responder = async (r) => new Response(await r.text(), { status: 200 });
+    res = await worker.fetch(req('/example.com/' + method, { 'content-type': 'text/plain' }, {
+      method, body,
+    }), OPEN);
+    assert.equal(captured.method, method);
+    assert.equal(await res.text(), body);
+  }
+  ok('PUT / PATCH / DELETE 请求体同样经 duplex:half 转发');
+
+  for (const status of [205, 304]) {
+    responder = () => new Response(null, { status });
+    res = await worker.fetch(req('/example.com/x'), OPEN);
+    assert.equal(res.status, status);
+    assert.equal(res.body, null);
+  }
+  ok('205 / 304 与 204 一样不构造响应体');
 
   responder = () => new Response(null, {
     status: 302, headers: { location: 'https://objects.githubusercontent.com/abc?sig=1' },
@@ -217,6 +260,21 @@ try {
   assert.equal(res.headers.get('access-control-expose-headers'), null);
   ok('CORS=0 可关闭自动 CORS 头（含 expose-headers）');
 
+  responder = () => new Response(null, {
+    status: 302,
+    headers: {
+      location: '/next', 'content-encoding': 'gzip', 'content-length': '100',
+      'content-range': 'bytes 0-9/100',
+    },
+  });
+  res = await worker.fetch(req('/example.com/x'), OPEN);
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), '/example.com/next');
+  assert.equal(res.headers.get('content-encoding'), null);
+  assert.equal(res.headers.get('content-length'), null);
+  assert.equal(res.headers.get('content-range'), 'bytes 0-9/100');
+  ok('302 响应同样清理压缩声明，其余响应头（content-range）原样透传');
+
   console.log('\n[ALLOWED_HOSTS：默认值 / 显式留空 / 自定义]');
   responder = DEFAULT_RESPONDER;
 
@@ -281,6 +339,13 @@ try {
   assert.equal(res.status, 403);
   ok('自定义规则逐项 trim / 转小写，空项被忽略');
 
+  const arrayComma = { ALLOWED_HOSTS: ['a.example.net', 'b.example.net, c.example.net'] };
+  for (const h of ['a.example.net', 'b.example.net', 'c.example.net']) {
+    res = await worker.fetch(req('/' + h + '/x'), arrayComma);
+    assert.equal(res.status, 200, `数组元素内含逗号应拆出 ${h}`);
+  }
+  ok('数组元素内含逗号时同样按逗号拆分，与字符串写法等价');
+
   // 链式下载：302 改写后的下一跳同样受白名单约束
   responder = () => new Response(null, {
     status: 302, headers: { location: 'https://cdn.example.com/next' },
@@ -312,10 +377,24 @@ try {
   assert.equal(res.headers.get('access-control-expose-headers'), '*');
   ok('OPTIONS 预检返回 204 + 完整 CORS 头');
 
+  res = await worker.fetch(req('/', {}, { method: 'OPTIONS' }), OPEN);
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.equal(res.headers.get('access-control-allow-methods'), 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+  assert.equal(res.headers.get('access-control-allow-headers'), '*');
+  assert.equal(res.headers.get('access-control-expose-headers'), '*');
+  assert.equal(res.headers.get('access-control-max-age'), '86400');
+  ok('OPTIONS 预检返回完整的 5 项 CORS 头');
+
   res = await worker.fetch(req('/', {}, { method: 'OPTIONS' }), { CORS: '0' });
   assert.equal(res.status, 204);
   assert.equal(res.headers.get('access-control-allow-origin'), null);
   ok('CORS=0 下预检也不返回 ACAO');
+
+  res = await worker.fetch(req('/', {}, { method: 'OPTIONS' }), { CORS: '0' });
+  assert.equal(res.headers.get('access-control-allow-methods'), 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+  assert.equal(res.headers.get('access-control-allow-headers'), '*');
+  assert.equal(res.headers.get('access-control-max-age'), '86400');
+  ok('CORS=0 只关闭 ACAO，预检的方法/头/缓存头保持不变');
 
   res = await worker.fetch(req('/favicon.ico'), OPEN);
   assert.equal(res.status, 204);
@@ -343,6 +422,21 @@ try {
     assert.equal(res.status, 403, `${h} 应被拒绝`);
   }
   ok(`拒绝 ${blockedHosts.length} 种内网/保留/元数据/变体地址（含 IPv6 ULA、link-local、IPv4-mapped、十进制 IP）`);
+
+  const extraBlocked = [
+    '192.0.0.1', '192.0.0.2', '198.19.0.1', '100.127.255.255',
+    '[2001:db8::1]', '[::ffff:192.168.1.1]', '[::192.168.1.1]',
+    'foo.onion', 'foo.arpa', 'foo.home.arpa', 'metadata.google.internal',
+  ];
+  for (const h of extraBlocked) {
+    res = await worker.fetch(req('/' + h + '/x'), OPEN);
+    assert.equal(res.status, 403, `${h} 应被拒绝`);
+  }
+  for (const h of ['172.15.0.1', '172.32.0.1', 'foo.localx', 'foo.example.com', '[::ffff:8.8.8.8]']) {
+    res = await worker.fetch(req('/' + h + '/x'), OPEN);
+    assert.equal(res.status, 200, `${h} 不应被误拦`);
+  }
+  ok(`补充 ${extraBlocked.length} 个保留段拦截用例，并确认 5 个相邻公网地址不被误拦`);
 
   // IPv6 zone 标识符不属于合法 URL host，由 URL 解析层直接 400 拒绝
   res = await worker.fetch(req('/[fe80::1%25eth0]/x'), OPEN);
@@ -389,6 +483,14 @@ try {
   });
   assert.equal(await res.text(), HOME);
   ok('Pages：ASSETS 抛错时回退内嵌首页');
+
+  res = await worker.fetch(req('/'), {
+    ASSETS: { fetch: async () => new Response('missing', {
+      status: 404, headers: { 'content-type': 'text/html' },
+    }) },
+  });
+  assert.equal(await res.text(), HOME);
+  ok('Pages：ASSETS 返回非 200 时回退内嵌首页');
 
   assetHit = false;
   res = await worker.fetch(req('/'), { ...assetsEnv, HOME_TITLE: '配置了标题' });

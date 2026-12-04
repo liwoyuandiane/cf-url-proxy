@@ -17,7 +17,9 @@ const home = readFileSync(HOME_FILE, 'utf8').replace(/\r\n/g, '\n');
 
 const hits = template.split(MARKER).length - 1;
 if (hits !== 1) throw new Error(`src/worker.js 中 ${MARKER} 必须恰好出现 1 次，实际 ${hits} 次`);
-const output = template.replace(MARKER, JSON.stringify(home));
+// 函数式 replacement：字符串形式会把首页里的 $& / $' / $` / $$ 当成
+// String.replace 的特殊替换序列解释，静默破坏生成物。
+const output = template.replace(MARKER, () => JSON.stringify(home));
 
 const distWorker = join(DIST, '_worker.js');
 const distHome = join(DIST, 'index.html');
@@ -27,7 +29,7 @@ if (process.argv.includes('--check')) {
   try {
     current = readFileSync(OUTPUT, 'utf8');
   } catch (e) {
-    throw new Error(`缺少 ${OUTPUT}，请先运行 node scripts/build.mjs：${e.message}`);
+    throw new Error(`缺少 ${OUTPUT}，请先运行 node scripts/build.mjs：${e.message}`, { cause: e });
   }
   if (current !== output) {
     console.error('✗ _worker.js 与 src/worker.js + index.html 不同步，请运行 node scripts/build.mjs 后重新提交');

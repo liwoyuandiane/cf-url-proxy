@@ -33,7 +33,7 @@ https://你的域名/raw.githubusercontent.com/user/repo/main/index.json
 | 部署适配 | 一份 `_worker.js` 通吃 Workers / Pages / 粘贴；Pages 下优先转发 `env.ASSETS`，拿不到则回退内嵌首页 |
 | 可配置 | `HOME_TITLE`（首页标题，做 HTML 转义）、`ALLOWED_HOSTS`（上游域名白名单，**默认 GitHub 系 5 项，仅显式留空才不限制**）、`CORS`、`DEBUG` |
 | 兜底 | 最外层异常转成可读文本且不泄露堆栈（避免 Error 1101 白屏）；`favicon.ico` / `robots.txt` 不被误当上游域名 |
-| 自检 | **47 项** mock `fetch` 断言，含首页内联脚本真实执行，不需要 Cloudflare 账号或网络 |
+| 自检 | **58 项** mock `fetch` 断言，含首页内联脚本真实执行，不需要 Cloudflare 账号或网络 |
 
 ## 用法
 
@@ -64,7 +64,7 @@ curl -L -C - -O https://你的域名/github.com/owner/repo/releases/download/v1/
 
 #### 1. 一次性前置准备
 
-1. **创建 API Token**：Cloudflare Dashboard → My Profile → API Tokens → Create Token。推荐直接使用官方模板 **Edit Cloudflare Workers**（覆盖 Workers 与 Pages 部署所需权限）。若自定义 Token，Account 范围至少要有 `Cloudflare Pages: Edit` 与 `Workers Scripts: Edit`；注意首次创建 Worker 需要 product-level **Admin** 权限。不需要 Zone / DNS 权限。Token 只显示一次，立即复制。
+1. **创建 API Token**：Cloudflare Dashboard → My Profile → API Tokens → Create Token → **Create Custom Token**，Account 范围至少勾选 `Workers Scripts: Edit` 与 `Cloudflare Pages: Edit`（分别对应 Worker、Pages 部署，缺一会导致对应部署失败）；建议同时给 `Account Settings: Read`，便于 wrangler 探测账号。Account Resources 选 `Include → 只选要部署的那个账号`，不需要 Zone / DNS 权限。官方模板 **Edit Cloudflare Workers** 不含 `Cloudflare Pages: Edit`，直接套用会让 Pages 部署失败。首次创建 Worker 可能需要 product-level **Admin** 权限。Token 只显示一次，立即复制。
 2. **取 Account ID**：Workers & Pages → Overview 页面右侧。
 3. **在 GitHub 配置**：仓库 → Settings → Secrets and variables → Actions，按下表添加。
 4. **预建 Pages 项目**（仅首次，二选一）：在 Cloudflare 控制台创建名为 `cf-url-proxy` 的 Pages 项目，或本地执行 `npx wrangler pages project create cf-url-proxy --production-branch=main`。
@@ -82,7 +82,7 @@ curl -L -C - -O https://你的域名/github.com/owner/repo/releases/download/v1/
 
 #### 3. 触发与流程
 
-- `push` 到 `main`：`verify`（**先校验入库产物同步** → 生成 `dist/` → 4 个 JS 语法检查 → 47 项自检）通过后，**并行**执行 `deploy-worker`（`wrangler deploy`）与 `deploy-pages`（`wrangler pages deploy dist`）。
+- `push` 到 `main`：`verify`（**先校验入库产物同步** → 生成 `dist/` → 4 个 JS 语法检查 → 58 项自检）通过后，**并行**执行 `deploy-worker`（`wrangler deploy`）与 `deploy-pages`（`wrangler pages deploy dist`）。
 - 在 Actions 页手动 **Run workflow**（`workflow_dispatch`）可随时补一次部署。
 - 任何一步失败都不会部署；缺少 Secret 时部署 job 会明确报错。
 - 两个 workflow 都设了 `concurrency`：部署任务按序排队、不被中途取消，避免连续 push 互相覆盖。
@@ -106,7 +106,7 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 
 | 文件 | 触发 | 作用 |
 |---|---|---|
-| `.github/workflows/ci.yml` | PR、push 到非 main 分支、手动 | 只校验：同步校验 → build → 语法 → 47 项自检，不部署 |
+| `.github/workflows/ci.yml` | PR、push 到非 main 分支、手动 | 只校验：同步校验 → build → 语法 → 58 项自检，不部署 |
 | `.github/workflows/deploy.yml` | push 到 `main`、手动 | `verify` 通过后并行部署 Worker 与 Pages |
 | `.github/dependabot.yml` | 每月 | 自动跟踪并更新 Actions 版本（本项目零运行时依赖） |
 
@@ -121,7 +121,7 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 | `index.html` | 首页唯一源（含交互脚本） |
 | `src/worker.js` | 逻辑唯一源，`"__HOME_HTML__"` 是注入占位；`DEFAULT_ALLOWED_HOSTS` 是默认白名单 |
 | `scripts/build.mjs` | 注入首页 → `_worker.js` + `dist/`；`--check` 只校验同步 |
-| `scripts/test.mjs` | 47 项自检，mock `fetch`，含首页内联脚本真实执行与 `ALLOWED_HOSTS` 三态校验 |
+| `scripts/test.mjs` | 58 项自检，mock `fetch`，含首页内联脚本真实执行与 `ALLOWED_HOSTS` 三态校验 |
 | `_worker.js` | **生成物，已入库**：三种部署共用 |
 | `wrangler.toml` | Wrangler 部署配置（name / main / compatibility_date） |
 | `.assetsignore` | Pages 静态资源排除表，仅备用部署路径（以仓库根为输出目录）需要；主路径 `pages deploy dist` 用不到 |
@@ -172,12 +172,12 @@ ALLOWED_HOSTS = ""
 
 ## 本地开发
 
-**零第三方依赖，不需要 `npm install`**（Node ≥ 18，实测 v22.22.2）。
+**零第三方依赖，不需要 `npm install`**（Node ≥ 18，本机实测 v22.x）。
 
 ```bash
 npm run build     # 改了 src/worker.js 或 index.html 后必须重新生成 _worker.js + dist/
 npm run check     # 校验生成物与源码是否同步
-npm test          # 47 项自检
+npm test          # 58 项自检
 npm run verify    # check + test，提交前跑一次
 ```
 
@@ -232,7 +232,7 @@ npm run verify    # check + test，提交前跑一次
 | `AlexeiLeery/web-proxy` | — | 智能重试、HTML/CSS/M3U8 链接重写、差异化缓存、媒体优化 | 内容改写会破坏下载流式透传，不采纳 |
 | `yebin-xu/flareprox` | MIT | Python 脚本批量创建 Worker、query/header 两种目标传参、IP 轮换 | 面向不同场景，仅记录 |
 
-**本项目相对同类的主要优势**：单一逻辑源 + 一份生成物通吃三种部署、零第三方依赖、47 项可离线运行的自检（含首页交互真实执行）、CI 强制校验产物同步、Workers 与 Pages 双线自动部署。
+**本项目相对同类的主要优势**：单一逻辑源 + 一份生成物通吃三种部署、零第三方依赖、58 项可离线运行的自检（含首页交互真实执行）、CI 强制校验产物同步、Workers 与 Pages 双线自动部署。
 
 **主要差异**：同类项目多为「粘贴即用」的单文件或 Service Worker 语法；本项目坚持 ESM + 构建注入 + 产物入库，换来的是可测试的工程化结构。
 
@@ -256,6 +256,7 @@ npm run verify    # check + test，提交前跑一次
 | 12 | P2 | `.assetsignore` 注释澄清作用范围；README 补同类项目对比、优化记录、DEBUG 说明，自检基线 31 → 40 |
 | 13 | P1 | 新增 `.gitattributes` 锁定 LF：Windows 全局 `core.autocrlf=true` 会在检出时把 `_worker.js` 转成 CRLF，令 `build.mjs --check` 的逐字节比对与 CI 的 `git diff --exit-code` 误报产物不同步 |
 | 14 | P0 | `ALLOWED_HOSTS` 改为默认 GitHub 系 5 项白名单 + 三态解析（未设置 / 显式留空 / 自定义）；`SECURITY.md` 内容并入 README 后删除；自检 40 → 47 |
+| 15 | P2 | 深度优化（零外部行为变更）：正则 / 查表 / 小数组提为模块级常量，消除 `isPrivate()` 8 处冗余 `endsWith`，CORS 方法串由 `PROXY_METHODS` 派生；`build.mjs` 改函数式 replacement 消除 `$&` 特殊序列隐患并用 `Error.cause` 保留原始堆栈；自检 47 → 58 项；修正 README 的 API Token 权限说明 |
 
 ## 仓库
 

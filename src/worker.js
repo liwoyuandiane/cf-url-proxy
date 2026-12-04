@@ -36,12 +36,28 @@ const DROP_RESPONSE_HEADERS = [
 ];
 
 const PROXY_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const CORS_ALLOW_METHODS = [...PROXY_METHODS, 'OPTIONS'].join(',');
+const BODYLESS_METHODS = ['GET', 'HEAD'];
+const NO_BODY_STATUSES = [204, 205, 304];
+
+// 请求路径上反复用到的正则与查表集中到模块级，避免每次调用重新构造。
+// 这些正则都不带 g（带 g 的只用于 String.replace，规范会重置 lastIndex），
+// 无跨请求共享状态。
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const IPV4_TAIL_RE = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const HEX_GROUP_RE = /^[0-9a-f]{1,4}$/i;
+const PRIVATE_SUFFIX_RE = /\.(localhost|local|internal|test|example|invalid|onion|arpa)$/;
+const HTML_ESCAPE_RE = /[&<>"']/g;
+const TITLE_RE = /<title>[\s\S]*?<\/title>/i;
+const HTML_ESCAPE_MAP = {
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+};
 
 // ---------------------------------------------------------------- SSRF 防护
 // WHATWG URL 会把十进制 / 八进制 / 十六进制 IPv4（2130706433、0177.0.0.1、
 // 0x7f000001）统一规范化成点分十进制，所以这里只需判断规范化后的 hostname。
 function parseIPv4(h) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  const m = IPV4_RE.exec(h);
   if (!m) return null;
   const p = m.slice(1).map(Number);
   return p.some((n) => n > 255) ? null : p;
@@ -64,7 +80,7 @@ function isPrivateIPv4(p) {
 // 把 IPv6 文本展开成 8 个 16 位整数组，支持 `::` 压缩与尾部 IPv4。
 function ipv6Groups(s) {
   let extra = [];
-  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  const v4 = IPV4_TAIL_RE.exec(s);
   if (v4) {
     const p = parseIPv4(v4[0]);
     if (!p) return null;
@@ -80,7 +96,7 @@ function ipv6Groups(s) {
   } else {
     head = s.split(':').filter(Boolean);
   }
-  const num = (x) => (/^[0-9a-f]{1,4}$/i.test(x) ? parseInt(x, 16) : NaN);
+  const num = (x) => (HEX_GROUP_RE.test(x) ? parseInt(x, 16) : NaN);
   const h = head.map(num), t = tail.map(num);
   if ([...h, ...t].some(Number.isNaN)) return null;
   if (dc >= 0) {
@@ -111,11 +127,10 @@ function isPrivate(host) {
   // URL.hostname 对 IPv6 会带方括号，可能附带 %25zone 区域标识
   const h = host.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
   if (!h) return true;
+  // 后缀正则已覆盖 .localhost / .local / ... / .arpa（含 .home.arpa），
+  // 无需再逐条 endsWith；裸名没有前导点，只能精确匹配。
   if (h === 'localhost' || h === 'metadata.goog' || h === 'instance-data' ||
-      /\.(localhost|local|internal|test|example|invalid|onion|arpa)$/.test(h) ||
-      h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') ||
-      h.endsWith('.test') || h.endsWith('.example') || h.endsWith('.invalid') ||
-      h.endsWith('.onion') || h.endsWith('.home.arpa')) return true;
+      PRIVATE_SUFFIX_RE.test(h)) return true;
   const p4 = parseIPv4(h);
   if (p4) return isPrivateIPv4(p4);
   if (h.includes(':')) {
@@ -143,21 +158,21 @@ function allowedHostRules(value) {
 function allowed(host, rules) {
   // rules 为空只可能来自「用户显式把 ALLOWED_HOSTS 设为空」，不是未配置
   if (!rules.length) return true;
-  return rules.some((r) => r.startsWith('*.')
-    ? (host === r.slice(2) || host.endsWith('.' + r.slice(2)))
-    : host === r);
+  return rules.some((r) => {
+    if (!r.startsWith('*.')) return host === r;
+    const suffix = r.slice(2);
+    return host === suffix || host.endsWith('.' + suffix);
+  });
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
+  return String(s).replace(HTML_ESCAPE_RE, (c) => HTML_ESCAPE_MAP[c]);
 }
 
 function homeResponse(title) {
   // 无配置时原样返回注入的首页，保证 index.html 与线上首页逐字节一致
   const html = title
-    ? HOME_HTML.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + escapeHtml(title) + '</title>')
+    ? HOME_HTML.replace(TITLE_RE, '<title>' + escapeHtml(title) + '</title>')
     : HOME_HTML;
   return new Response(html, {
     headers: {
@@ -170,7 +185,7 @@ function homeResponse(title) {
 
 function corsHeaders(env) {
   const h = {
-    'access-control-allow-methods': 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS',
+    'access-control-allow-methods': CORS_ALLOW_METHODS,
     'access-control-allow-headers': '*',
     'access-control-expose-headers': '*',
     'access-control-max-age': '86400',
@@ -252,7 +267,7 @@ export default {
       headers.set('accept-encoding', 'identity');
 
       const init = { method: request.method, headers, redirect: 'manual' };
-      if (!['GET', 'HEAD'].includes(request.method) && request.body) {
+      if (!BODYLESS_METHODS.includes(request.method) && request.body) {
         init.body = request.body;
         // undici / Node 18+ 在 body 为 ReadableStream 时必须声明 duplex；
         // Workers 运行时忽略该字段，两种环境都能正确转发请求体。
@@ -286,7 +301,7 @@ export default {
       }
       out.set('x-robots-tag', 'noindex, nofollow');
 
-      const noBody = [204, 205, 304].includes(upstream.status) || request.method === 'HEAD';
+      const noBody = NO_BODY_STATUSES.includes(upstream.status) || request.method === 'HEAD';
       return new Response(noBody ? null : upstream.body, {
         status: upstream.status,
         statusText: upstream.statusText,
@@ -316,4 +331,6 @@ export default {
  *    修改逻辑或首页后必须运行 npm run build 重新生成，CI 会校验同步。
  * 6. ALLOWED_HOSTS 三态：未设置走 DEFAULT_ALLOWED_HOSTS；显式设为空（空串 /
  *    空数组 / '[]' / 全空逗号串）才不限制；非空按白名单解析。默认值不参与留空判断。
+ * 7. 正则 / 查表 / 小数组集中于模块级：请求路径不再重复构造；它们均无跨请求状态，
+ *    CORS 方法串由 PROXY_METHODS 派生，避免两处硬编码漂移。
  */
