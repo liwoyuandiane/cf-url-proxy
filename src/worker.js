@@ -2,13 +2,19 @@
 // 单一逻辑源：本文件 + index.html 经 scripts/build.mjs 注入首页后生成根目录 _worker.js。
 // 一份生成物同时用于三种部署：Pages Advanced mode 入口 / Worker 编辑器粘贴 / wrangler.toml main。
 //
-// 环境变量（全部可选，留空即零配置可跑）：
+// 环境变量（全部可选）：
 //   HOME_TITLE     首页 <title>，默认取 index.html 内的标题
-//   ALLOWED_HOSTS  逗号分隔的上游域名白名单，支持 *.example.com；留空 = 不限制
+//   ALLOWED_HOSTS  逗号分隔的上游域名白名单，支持 *.example.com；
+//                  未设置 = 默认 GitHub 系白名单（见 DEFAULT_ALLOWED_HOSTS），
+//                  显式设为空字符串 / 空列表 = 不限制上游域名
 //   CORS           填 "0" 关闭自动添加的 CORS 响应头
 //   DEBUG          填 "1" 时把未捕获异常的堆栈返回给客户端（排错用，生产勿开）
 
 const HOME_HTML = "__HOME_HTML__";
+
+// 未配置 ALLOWED_HOSTS 时的默认白名单：只放行 GitHub 下载链路常见域名。
+// 这是「默认值」而非「留空」；只有用户显式把变量设为空才回到开放代理。
+const DEFAULT_ALLOWED_HOSTS = 'github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubusercontent.com,codeload.github.com';
 
 // 逐跳头 / CF 注入头 / 凭据头 / 来源标识：不透传，否则上游拿到错误 Host、
 // 泄露访客信息，或让上游的防盗链 / CORS 校验误判。
@@ -119,7 +125,23 @@ function isPrivate(host) {
   return false;
 }
 
+// 逗号串与数组统一规范化：按逗号拆分（数组元素同样拆）、去空白、转小写、
+// 丢弃空项与 JSON 空数组字面量 []。字符串 '[]' / 数组 [] / 全空逗号串都会被
+// 压成 []，即「用户显式留空」；这样 'a,b'、['a','b']、['a,b'] 三者等价。
+function normalizeHostRules(value) {
+  const parts = Array.isArray(value)
+    ? value.flatMap((s) => String(s).split(','))
+    : String(value).split(',');
+  return parts.map((s) => s.trim().toLowerCase()).filter((s) => s && s !== '[]');
+}
+
+// 三态：undefined / null = 未配置 → 默认白名单；显式空 → []（不限制）；非空 → 规则列表。
+function allowedHostRules(value) {
+  return normalizeHostRules(value === undefined || value === null ? DEFAULT_ALLOWED_HOSTS : value);
+}
+
 function allowed(host, rules) {
+  // rules 为空只可能来自「用户显式把 ALLOWED_HOSTS 设为空」，不是未配置
   if (!rules.length) return true;
   return rules.some((r) => r.startsWith('*.')
     ? (host === r.slice(2) || host.endsWith('.' + r.slice(2)))
@@ -218,7 +240,7 @@ export default {
       if (t.protocol !== 'https:' && t.protocol !== 'http:') return new Response('只支持 http/https', { status: 400 });
       if (t.hostname === u.hostname || isPrivate(t.hostname)) return new Response('目标不允许', { status: 403 });
 
-      const rules = String(env.ALLOWED_HOSTS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const rules = allowedHostRules(env.ALLOWED_HOSTS);
       if (!allowed(t.hostname.toLowerCase(), rules)) return new Response('域名不在白名单', { status: 403 });
 
       const headers = new Headers(request.headers);
@@ -292,4 +314,6 @@ export default {
  *    ASSETS 不可用 / 非 HTML / 抛错时回退内嵌首页；纯 Worker 部署没有该绑定。
  * 5. 三种部署共用根目录 _worker.js，它是本文件注入 index.html 后的产物；
  *    修改逻辑或首页后必须运行 npm run build 重新生成，CI 会校验同步。
+ * 6. ALLOWED_HOSTS 三态：未设置走 DEFAULT_ALLOWED_HOSTS；显式设为空（空串 /
+ *    空数组 / '[]' / 全空逗号串）才不限制；非空按白名单解析。默认值不参与留空判断。
  */

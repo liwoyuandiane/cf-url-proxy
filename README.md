@@ -17,7 +17,7 @@ https://你的域名/raw.githubusercontent.com/user/repo/main/index.json
 
 首页是极简深色输入框（`#121212` 背景、526×54px 直角框、距顶 14vh）：粘贴链接后按**回车**或点右侧 **→**，直接在新窗口打开代理地址，当前页保持不动。
 
-> 与同类项目的定位差异、以及本仓库相对它们的取舍，见 [同类项目对比](#同类项目对比)。安全边界与已知限制见 [SECURITY.md](SECURITY.md)。
+> 与同类项目的定位差异、以及本仓库相对它们的取舍，见 [同类项目对比](#同类项目对比)。安全边界与已知限制见 [安全提示](#安全提示)。
 
 ## 功能说明
 
@@ -31,9 +31,9 @@ https://你的域名/raw.githubusercontent.com/user/repo/main/index.json
 | 响应头处理 | 剥离上游 `Set-Cookie`、`Clear-Site-Data`、CSP、`X-Frame-Options`；危险协议的 `Location` 直接丢弃；压缩声明与长度不一致时自动清理 |
 | 响应头增强 | 自动 CORS（含 `Access-Control-Expose-Headers`）、统一 `X-Robots-Tag: noindex, nofollow` |
 | 部署适配 | 一份 `_worker.js` 通吃 Workers / Pages / 粘贴；Pages 下优先转发 `env.ASSETS`，拿不到则回退内嵌首页 |
-| 可配置 | `HOME_TITLE`（首页标题，做 HTML 转义）、`ALLOWED_HOSTS`、`CORS`、`DEBUG` |
+| 可配置 | `HOME_TITLE`（首页标题，做 HTML 转义）、`ALLOWED_HOSTS`（上游域名白名单，**默认 GitHub 系 5 项，仅显式留空才不限制**）、`CORS`、`DEBUG` |
 | 兜底 | 最外层异常转成可读文本且不泄露堆栈（避免 Error 1101 白屏）；`favicon.ico` / `robots.txt` 不被误当上游域名 |
-| 自检 | **40 项** mock `fetch` 断言，含首页内联脚本真实执行，不需要 Cloudflare 账号或网络 |
+| 自检 | **47 项** mock `fetch` 断言，含首页内联脚本真实执行，不需要 Cloudflare 账号或网络 |
 
 ## 用法
 
@@ -42,7 +42,7 @@ https://你的域名/raw.githubusercontent.com/user/repo/main/index.json
 ```
 https://你的域名/raw.githubusercontent.com/user/repo/main/index.json
 https://你的域名/github.com/owner/repo/archive/refs/heads/main.zip
-https://你的域名/https://example.com/a.zip
+https://你的域名/https://codeload.github.com/owner/repo/zip/refs/heads/main
 ```
 
 命令行：
@@ -53,6 +53,8 @@ curl -L -C - -O https://你的域名/github.com/owner/repo/releases/download/v1/
 ```
 
 首页只接受 http/https 完整链接或裸域名；`ftp://`、`javascript:`、`data:` 等输入不会跳转，也不会被静默改成 https 域名。
+
+> **默认只代理 GitHub 系域名**。要代理其他域名，需按「Cloudflare 运行时变量」章节的 `ALLOWED_HOSTS` 说明配置白名单，或显式把该变量留空以关闭限制。白名单外的请求返回 `403 域名不在白名单`。
 
 ## 部署
 
@@ -80,7 +82,7 @@ curl -L -C - -O https://你的域名/github.com/owner/repo/releases/download/v1/
 
 #### 3. 触发与流程
 
-- `push` 到 `main`：`verify`（**先校验入库产物同步** → 生成 `dist/` → 4 个 JS 语法检查 → 40 项自检）通过后，**并行**执行 `deploy-worker`（`wrangler deploy`）与 `deploy-pages`（`wrangler pages deploy dist`）。
+- `push` 到 `main`：`verify`（**先校验入库产物同步** → 生成 `dist/` → 4 个 JS 语法检查 → 47 项自检）通过后，**并行**执行 `deploy-worker`（`wrangler deploy`）与 `deploy-pages`（`wrangler pages deploy dist`）。
 - 在 Actions 页手动 **Run workflow**（`workflow_dispatch`）可随时补一次部署。
 - 任何一步失败都不会部署；缺少 Secret 时部署 job 会明确报错。
 - 两个 workflow 都设了 `concurrency`：部署任务按序排队、不被中途取消，避免连续 push 互相覆盖。
@@ -104,7 +106,7 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 
 | 文件 | 触发 | 作用 |
 |---|---|---|
-| `.github/workflows/ci.yml` | PR、push 到非 main 分支、手动 | 只校验：同步校验 → build → 语法 → 40 项自检，不部署 |
+| `.github/workflows/ci.yml` | PR、push 到非 main 分支、手动 | 只校验：同步校验 → build → 语法 → 47 项自检，不部署 |
 | `.github/workflows/deploy.yml` | push 到 `main`、手动 | `verify` 通过后并行部署 Worker 与 Pages |
 | `.github/dependabot.yml` | 每月 | 自动跟踪并更新 Actions 版本（本项目零运行时依赖） |
 
@@ -117,34 +119,56 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 | 文件 | 角色 |
 |---|---|
 | `index.html` | 首页唯一源（含交互脚本） |
-| `src/worker.js` | 逻辑唯一源，`"__HOME_HTML__"` 是注入占位 |
+| `src/worker.js` | 逻辑唯一源，`"__HOME_HTML__"` 是注入占位；`DEFAULT_ALLOWED_HOSTS` 是默认白名单 |
 | `scripts/build.mjs` | 注入首页 → `_worker.js` + `dist/`；`--check` 只校验同步 |
-| `scripts/test.mjs` | 40 项自检，mock `fetch`，含首页内联脚本真实执行 |
+| `scripts/test.mjs` | 47 项自检，mock `fetch`，含首页内联脚本真实执行与 `ALLOWED_HOSTS` 三态校验 |
 | `_worker.js` | **生成物，已入库**：三种部署共用 |
 | `wrangler.toml` | Wrangler 部署配置（name / main / compatibility_date） |
 | `.assetsignore` | Pages 静态资源排除表，仅备用部署路径（以仓库根为输出目录）需要；主路径 `pages deploy dist` 用不到 |
 | `.gitignore` | 排除 `node_modules/`、`dist/`、`.wrangler/`、`.workbuddy/`、`.env*` 等 |
 | `.gitattributes` | 强制文本文件入库/检出均为 LF；`_worker.js` 是逐字节校验的入库产物，CRLF 会误报不同步 |
 | `.github/workflows/` | CI 与自动部署工作流 |
-| `SECURITY.md` | 安全边界、已知限制、滥用与漏洞披露 |
 | `LICENSE` / `README.md` | MIT 协议与本文档 |
 
 ## Cloudflare 运行时变量（可选，非部署凭证）
 
-在 **Worker → Settings → Variables** 或 **Pages → Settings → Environment variables** 里配置；Worker 也可写进 `wrangler.toml` 的 `[vars]`（当前全部注释）。全部可选，留空即零配置可跑。
+在 **Worker → Settings → Variables** 或 **Pages → Settings → Environment variables** 里配置；Worker 也可写进 `wrangler.toml` 的 `[vars]`（当前全部注释）。除 `ALLOWED_HOSTS` 外，其余变量不设置即按默认行为运行。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `HOME_TITLE` | `index.html` 内的 `<title>`（文件下载服务） | 首页标题，对 `& < > " '` 做 HTML 转义；设置后优先用内嵌首页 |
-| `ALLOWED_HOSTS` | 空 | 逗号分隔白名单，支持 `*.example.com`；留空 = 不限制（**生产环境强烈建议配置**，见 [SECURITY.md](SECURITY.md)） |
+| `ALLOWED_HOSTS` | `github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubusercontent.com,codeload.github.com` | 逗号分隔白名单，支持 `*.example.com`；**未设置用此默认值；只有显式设为空才不限制**（见下节） |
 | `CORS` | 自动加 CORS 响应头 | 填 `0` 关闭自动 `Access-Control-Allow-Origin` 与 `Access-Control-Expose-Headers` |
 | `DEBUG` | 关闭 | 填 `1` 时把未捕获异常堆栈返回给客户端，仅用于线上排错，生产勿开 |
 
-`ALLOWED_HOSTS` 示例：
+### ALLOWED_HOSTS：默认行为与显式留空
 
+**默认行为（不配置该变量）**：只放行上表 5 项规则覆盖的主机 —— `github.com`、`codeload.github.com`，以及 `*.githubusercontent.com` 下的任意子域（`raw.`、`gist.`、`objects.`、`avatars.` 等）。匹配是**精确主机名**或**通配子域**，不做前缀模糊匹配：`api.github.com`、`github.com.evil.com` 都不在默认白名单内，返回 `403 域名不在白名单`。
+
+**显式留空 = 不限制上游域名**：只有你**手动**把该变量设置为空，才会关闭白名单、回到任意公网域名均可代理的行为。以下写法都算显式留空：
+
+| 写法 | 示例 |
+|---|---|
+| 空字符串 | `ALLOWED_HOSTS = ""` |
+| 纯空白 / 全空逗号串 | `"   "`、`","`、`" , , "` |
+| JSON 空数组字面量 | `ALLOWED_HOSTS = "[]"` |
+| 空列表（数组形式，编程配置 / 自检） | `[]`、`[""]`、`["  ", ","]` |
+
+> 默认值是**一份具体的白名单**，绝不会被当作「留空」处理：`ALLOWED_HOSTS` 未设置与显式设为空是两个不同状态。值为 `undefined` / `null` 同样按「未设置」处理，走默认白名单。
+
+**示例**（写在 `wrangler.toml` 的 `[vars]` 下，或在控制台 Variables 里填值）：
+
+```toml
+# 1) 不写这一行 —— 使用默认 GitHub 系白名单（推荐）
+
+# 2) 追加自己的域名（整体替换默认值，需要把原有项一起写上）
+ALLOWED_HOSTS = "github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubusercontent.com,codeload.github.com,cdn.jsdelivr.net"
+
+# 3) 显式留空 —— 不限制任何上游域名（开放代理，谨慎）
+ALLOWED_HOSTS = ""
 ```
-github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubusercontent.com,codeload.github.com
-```
+
+**白名单对整条下载链路生效**：上游 302 的 `Location` 会被改写成本站路径，浏览器发起的下一跳请求仍要过白名单。默认白名单已包含 `objects.githubusercontent.com`、`codeload.github.com` 等 GitHub 下载重定向目标；若上游跳到白名单外的 CDN，需把该域名一并列入，否则下一跳返回 403。
 
 ## 本地开发
 
@@ -153,7 +177,7 @@ github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubuserc
 ```bash
 npm run build     # 改了 src/worker.js 或 index.html 后必须重新生成 _worker.js + dist/
 npm run check     # 校验生成物与源码是否同步
-npm test          # 40 项自检
+npm test          # 47 项自检
 npm run verify    # check + test，提交前跑一次
 ```
 
@@ -161,11 +185,37 @@ npm run verify    # check + test，提交前跑一次
 
 ## 安全提示
 
-- **默认是开放代理**：`ALLOWED_HOSTS` 留空时任何公网域名都能走，长期公开运行容易被扫描器当免费跳板。生产环境务必配白名单，或叠加 Cloudflare Access / WAF 速率限制。
-- `isPrivate()` 做的是字面 IP / 域名匹配，已覆盖 IPv4 全部保留段与 IPv6 ULA / link-local / multicast / IPv4-mapped，`new URL()` 会先规范化十进制、八进制、十六进制 IP 变体。**无法防御 DNS rebinding** —— 精确白名单才是可靠边界，详见 [SECURITY.md](SECURITY.md)。
+- **默认不是开放代理**：不配置 `ALLOWED_HOSTS` 时只放行 GitHub 系 5 项规则覆盖的主机。只有显式把该变量设为空，才回到任意公网域名均可代理的状态 —— 长期公开运行时请保留默认白名单，或叠加 Cloudflare Access / WAF 速率限制。
+- `isPrivate()` 做的是字面 IP / 域名匹配，已覆盖 IPv4 全部保留段与 IPv6 ULA / link-local / multicast / IPv4-mapped，`new URL()` 会先规范化十进制、八进制、十六进制 IP 变体。**无法防御 DNS rebinding** —— 精确白名单才是可靠边界。
 - 请求头里的 Cookie、Referer、Origin、CF 注入头、`X-Forwarded-*` 会被删除，但上游仍会看到 Cloudflare 出口 IP —— 这是边缘代理的预期行为。
 - 不代理需要登录态的站点（上游 `Set-Cookie` 被剥离）；`/robots.txt` 固定返回 `Disallow: /`，所有响应带 `X-Robots-Tag: noindex`。
+- 不要用 `DEBUG=1` 跑生产：该开关会把异常堆栈返回给客户端。
 - API Token 等凭证只从 GitHub Secrets / 环境变量读取，仓库中任何文件都不得出现明文凭证。
+
+### 已实现的安全边界
+
+| 边界 | 实现 |
+|---|---|
+| SSRF | 拒绝环回、私网、链路本地、CGNAT、云元数据、保留/文档地址段；覆盖 IPv4 十进制/八进制/十六进制变体与 IPv6（ULA、link-local、multicast、IPv4-mapped、IPv4-compatible）；拒绝代理自身域名；非法 IPv6 zone 由 URL 解析层拒绝 |
+| 白名单 | `ALLOWED_HOSTS`，默认 GitHub 系 5 项，支持 `*.example.com`，仅显式留空才不限制 |
+| 请求头 | 清理 Cookie、Referer、Origin、Forwarded、Via、`X-Forwarded-*` 及所有 `cf-*` 注入头；强制 `accept-encoding: identity` |
+| 响应头 | 剥离上游 `Set-Cookie`、`Clear-Site-Data`、CSP、`X-Frame-Options`；统一加 `X-Robots-Tag: noindex` |
+| 重定向 | 3xx `Location` 改写回本站路径；`javascript:`/`data:` 等危险协议直接丢弃 |
+| 信息泄露 | 未捕获异常默认只返回通用提示，堆栈仅写入 Worker 日志；`DEBUG=1` 才回显 |
+| 首页 | `noopener,noreferrer` + 禁用 Referer + 拒绝非 http(s) 协议输入 |
+
+### 已知限制（不在代码层能解决）
+
+- **DNS rebinding**：Worker 无法在 `fetch()` 前解析目标域名。若需要强边界，请用 `ALLOWED_HOSTS` 精确枚举域名，而不是依赖 `isPrivate()` 的字面检查。
+- **非标端口 / 橙云目标**：Cloudflare 对启用 CDN 代理的目标仅支持有限端口；裸 IP 目标受 Cloudflare `fetch()` 限制。
+- **需要登录态的站点**：请求 Cookie 与上游 `Set-Cookie` 均被清理，本代理不维护上游会话。
+- **HTML 正文**：本代理是流式透传，不改写 HTML 里的绝对 URL；代理整站浏览不在项目定位内。
+
+### 报告漏洞与免责
+
+请不要在公开 Issue 里贴可被直接利用的攻击细节。请通过仓库的私有漏洞报告入口（Security → Report a vulnerability）或私信维护者提交，附上复现步骤、影响范围与建议修复。
+
+本仓库仅提供代码。部署者需自行承担其对外提供代理服务所产生的全部责任，并遵守所在司法辖区法律及 Cloudflare 服务条款。作者不对任何滥用行为负责。
 
 ## 同类项目对比
 
@@ -173,7 +223,7 @@ npm run verify    # check + test，提交前跑一次
 
 | 项目 | 协议 | 关键做法 | 本项目取舍 |
 |---|---|---|---|
-| `hunshcn/gh-proxy` | — | Service Worker 语法、`?q=` 301、GitHub 域名正则白名单、剥离 `Clear-Site-Data`/CSP、`Access-Control-Expose-Headers: *` | 借鉴响应头处理；改为 ESM + 任意域名首段寻址，不做 GitHub 专用白名单 |
+| `hunshcn/gh-proxy` | — | Service Worker 语法、`?q=` 301、GitHub 域名正则白名单、剥离 `Clear-Site-Data`/CSP、`Access-Control-Expose-Headers: *` | 借鉴响应头处理与 GitHub 域名白名单思路；改为 ESM + 任意域名首段寻址，白名单由 `ALLOWED_HOSTS` 配置（默认 GitHub 系，可改 / 可显式留空） |
 | `jonssonyan/cf-workers-proxy` | GPL-3.0 | 根目录 `_worker.js`、Fork + 连 Git 部署、UA/IP/地区黑白名单正则、`URL302`、`KEEP_PATH`、`DEBUG` | 借鉴根目录 `_worker.js` 布局与 `DEBUG`；不用正则过滤链（复杂且易误配），改用 `ALLOWED_HOSTS` |
 | `LeeonFun/CF-Worker-Proxy` | MIT | 三种寻址、HMAC 登录、HTML 改写、Set-Cookie 改写、Cache API + `x-proxy-cache`、IPv6 SSRF 段、`x-robots-tag: noindex`、`accept-encoding: identity` | 借鉴 IPv6 SSRF 覆盖、压缩头处理、noindex、调试开关；不做 HTML 改写/缓存/鉴权（超出「下载代理」定位，且会破坏流式透传） |
 | `QImageLab/cfproxy` | — | Fork 零配置、`/proxyport/` 自定义端口、DEPLOY.md + FAQ.md | 本项目首段寻址天然支持 `host:port`，无需额外路由；文档合并进单 README |
@@ -182,13 +232,13 @@ npm run verify    # check + test，提交前跑一次
 | `AlexeiLeery/web-proxy` | — | 智能重试、HTML/CSS/M3U8 链接重写、差异化缓存、媒体优化 | 内容改写会破坏下载流式透传，不采纳 |
 | `yebin-xu/flareprox` | MIT | Python 脚本批量创建 Worker、query/header 两种目标传参、IP 轮换 | 面向不同场景，仅记录 |
 
-**本项目相对同类的主要优势**：单一逻辑源 + 一份生成物通吃三种部署、零第三方依赖、40 项可离线运行的自检（含首页交互真实执行）、CI 强制校验产物同步、Workers 与 Pages 双线自动部署。
+**本项目相对同类的主要优势**：单一逻辑源 + 一份生成物通吃三种部署、零第三方依赖、47 项可离线运行的自检（含首页交互真实执行）、CI 强制校验产物同步、Workers 与 Pages 双线自动部署。
 
 **主要差异**：同类项目多为「粘贴即用」的单文件或 Service Worker 语法；本项目坚持 ESM + 构建注入 + 产物入库，换来的是可测试的工程化结构。
 
-## 优化记录（v1.1.0）
+## 变更记录
 
-相对 v1.0.0 的改动，详见提交历史：
+相对初始版本的改动，详见提交历史：
 
 | # | 类别 | 内容 |
 |---|---|---|
@@ -202,9 +252,10 @@ npm run verify    # check + test，提交前跑一次
 | 8 | P1 | 危险协议 `Location` 改为丢弃；支持 `//host/path` 协议相对 Location；HEAD 强制空 body |
 | 9 | P1 | 首页 `noreferrer` + 禁用 Referer + 非 http(s) 协议输入不跳转（视觉与交互不变） |
 | 10 | P2 | `package.json` 补 repository / homepage / bugs / keywords / `verify` 脚本；`.gitignore` 补 `.env*` 与编辑器目录 |
-| 11 | P2 | 新增 `SECURITY.md`、`.github/dependabot.yml`；两 workflow 加 `concurrency` / `timeout-minutes`，修掉重复 build |
+| 11 | P2 | 新增 `.github/dependabot.yml`；两 workflow 加 `concurrency` / `timeout-minutes`，修掉重复 build |
 | 12 | P2 | `.assetsignore` 注释澄清作用范围；README 补同类项目对比、优化记录、DEBUG 说明，自检基线 31 → 40 |
 | 13 | P1 | 新增 `.gitattributes` 锁定 LF：Windows 全局 `core.autocrlf=true` 会在检出时把 `_worker.js` 转成 CRLF，令 `build.mjs --check` 的逐字节比对与 CI 的 `git diff --exit-code` 误报产物不同步 |
+| 14 | P0 | `ALLOWED_HOSTS` 改为默认 GitHub 系 5 项白名单 + 三态解析（未设置 / 显式留空 / 自定义）；`SECURITY.md` 内容并入 README 后删除；自检 40 → 47 |
 
 ## 仓库
 

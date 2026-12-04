@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import worker from '../_worker.js';
 
 const HOME = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+// 代理逻辑用例不关心白名单，显式留空以隔离；三态语义由专门用例覆盖
+const OPEN = { ALLOWED_HOSTS: '' };
 
 const DEFAULT_RESPONDER = () => new Response('upstream-body', {
   status: 200,
@@ -41,7 +43,7 @@ function runHome(input, openReturnsNull = false) {
 
 try {
   console.log('\n[首页]');
-  let res = await worker.fetch(req('/'), {});
+  let res = await worker.fetch(req('/'), OPEN);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -94,7 +96,7 @@ try {
   assert.equal(nullOpen.href, null);
   ok('首页交互：noopener 使 open 返回 null 时，旧窗口仍不跳转');
 
-  res = await worker.fetch(req('/index.html'), {});
+  res = await worker.fetch(req('/index.html'), OPEN);
   assert.equal(await res.text(), HOME);
   ok('/index.html 同样返回首页');
 
@@ -115,7 +117,7 @@ try {
     'cf-ipcity': 'Beijing', referer: 'https://down.example.com/', origin: 'https://down.example.com',
     forwarded: 'for=1.2.3.4', via: '1.1 proxy',
     range: 'bytes=0-99', 'user-agent': 'curl/8',
-  }), {});
+  }), OPEN);
   assert.equal(res.status, 200);
   assert.equal(captured.url, 'https://raw.githubusercontent.com/user/repo/main/index.json?x=1');
   assert.equal(captured.headers.get('range'), 'bytes=0-99');
@@ -125,15 +127,15 @@ try {
   }
   ok('路径首段还原上游 URL + Range 透传 + 敏感头/来源头清理 + 强制 identity 编码');
 
-  res = await worker.fetch(req('/https://example.com/a?b=1'), {});
+  res = await worker.fetch(req('/https://example.com/a?b=1'), OPEN);
   assert.equal(captured.url, 'https://example.com/a?b=1');
   ok('兼容 /https://host/path 完整链接写法');
 
-  res = await worker.fetch(req('/http:/example.com/a'), {});
+  res = await worker.fetch(req('/http:/example.com/a'), OPEN);
   assert.equal(captured.url, 'http://example.com/a');
   ok('兼容 /http:/host/path 单斜杠写法');
 
-  res = await worker.fetch(req('/example.com/x', {}, { method: 'HEAD' }), {});
+  res = await worker.fetch(req('/example.com/x', {}, { method: 'HEAD' }), OPEN);
   assert.equal(captured.method, 'HEAD');
   assert.equal(res.status, 200);
   assert.equal(res.body, null);
@@ -142,7 +144,7 @@ try {
   responder = async (r) => new Response(await r.text(), { status: 200 });
   res = await worker.fetch(req('/example.com/upload', { 'content-type': 'text/plain' }, {
     method: 'POST', body: 'payload-123',
-  }), {});
+  }), OPEN);
   assert.equal(captured.method, 'POST');
   assert.equal(await res.text(), 'payload-123');
   ok('POST 请求体经 duplex:half 完整转发（修复 ReadableStream 报错）');
@@ -150,34 +152,34 @@ try {
   responder = () => new Response(null, {
     status: 302, headers: { location: 'https://objects.githubusercontent.com/abc?sig=1' },
   });
-  res = await worker.fetch(req('/github.com/owner/repo/releases/download/v1/app.zip'), {});
+  res = await worker.fetch(req('/github.com/owner/repo/releases/download/v1/app.zip'), OPEN);
   assert.equal(res.status, 302);
   assert.equal(res.headers.get('location'), '/objects.githubusercontent.com/abc?sig=1');
   ok('上游 302 绝对 Location 改写回代理路径');
 
   responder = () => new Response(null, { status: 301, headers: { location: '/next/page' } });
-  res = await worker.fetch(req('/example.com/a/b'), {});
+  res = await worker.fetch(req('/example.com/a/b'), OPEN);
   assert.equal(res.headers.get('location'), '/example.com/next/page');
   ok('相对 Location 正确改写');
 
   responder = () => new Response(null, { status: 302, headers: { location: '//cdn.example.com/next' } });
-  res = await worker.fetch(req('/example.com/a'), {});
+  res = await worker.fetch(req('/example.com/a'), OPEN);
   assert.equal(res.headers.get('location'), '/cdn.example.com/next');
   ok('协议相对 Location（//host/path）正确改写');
 
   responder = () => new Response(null, { status: 302, headers: { location: 'javascript:alert(1)' } });
-  res = await worker.fetch(req('/example.com/x'), {});
+  res = await worker.fetch(req('/example.com/x'), OPEN);
   assert.equal(res.headers.get('location'), null);
   ok('危险协议 Location 直接丢弃，避免协议注入');
 
   responder = () => { throw new Error('boom'); };
-  res = await worker.fetch(req('/example.com/x'), {});
+  res = await worker.fetch(req('/example.com/x'), OPEN);
   assert.equal(res.status, 502);
   assert.match(await res.text(), /boom/);
   ok('回源失败返回 502 且带上游错误上下文');
 
   responder = () => new Response(null, { status: 204 });
-  res = await worker.fetch(req('/example.com/x'), {});
+  res = await worker.fetch(req('/example.com/x'), OPEN);
   assert.equal(res.status, 204);
   assert.equal(res.body, null);
   ok('204 / 205 / 304 不构造响应体');
@@ -191,7 +193,7 @@ try {
     'clear-site-data': '"cookies"',
     'content-length': '2',
   } });
-  res = await worker.fetch(req('/example.com/x'), {});
+  res = await worker.fetch(req('/example.com/x'), OPEN);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
   assert.equal(res.headers.get('access-control-expose-headers'), '*');
   assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
@@ -205,37 +207,105 @@ try {
   responder = () => new Response('ok', { status: 200, headers: {
     'content-encoding': 'gzip', 'content-length': '999', 'content-type': 'text/plain',
   } });
-  res = await worker.fetch(req('/example.com/x'), {});
+  res = await worker.fetch(req('/example.com/x'), OPEN);
   assert.equal(res.headers.get('content-encoding'), null);
   assert.equal(res.headers.get('content-length'), null);
   ok('上游仍返回压缩时清掉 encoding/length，避免浏览器二次解压或长度不符');
 
-  res = await worker.fetch(req('/example.com/x'), { CORS: '0' });
+  res = await worker.fetch(req('/example.com/x'), { ...OPEN, CORS: '0' });
   assert.equal(res.headers.get('access-control-allow-origin'), null);
   assert.equal(res.headers.get('access-control-expose-headers'), null);
   ok('CORS=0 可关闭自动 CORS 头（含 expose-headers）');
 
-  res = await worker.fetch(req('/www.baidu.com/'), { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' });
-  assert.equal(res.status, 403);
-  res = await worker.fetch(req('/raw.githubusercontent.com/a/b.json'), { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' });
-  assert.equal(res.status, 200);
-  res = await worker.fetch(req('/github.com/x'), { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' });
-  assert.equal(res.status, 200);
-  ok('ALLOWED_HOSTS 精确匹配并支持通配子域');
+  console.log('\n[ALLOWED_HOSTS：默认值 / 显式留空 / 自定义]');
+  responder = DEFAULT_RESPONDER;
 
-  res = await worker.fetch(req('/down.example.com/x'), {});
+  // 未设置 → 默认 5 项白名单（绝不能被当成留空）
+  const defaultHosts = [
+    'github.com', 'raw.githubusercontent.com', 'gist.githubusercontent.com',
+    'objects.githubusercontent.com', 'codeload.github.com', 'avatars.githubusercontent.com',
+  ];
+  for (const h of defaultHosts) {
+    res = await worker.fetch(req('/' + h + '/x'), {});
+    assert.equal(res.status, 200, `默认白名单应放行 ${h}`);
+    assert.equal(captured.url, 'https://' + h + '/x');
+  }
+  ok('未配置时按默认白名单放行 GitHub 系主机（含 *.githubusercontent.com 子域）');
+
+  for (const h of ['example.com', 'www.baidu.com', 'api.github.com', 'github.com.evil.com']) {
+    const before = captured && captured.url;
+    res = await worker.fetch(req('/' + h + '/x'), {});
+    assert.equal(res.status, 403, `默认白名单应拒绝 ${h}`);
+    assert.match(await res.text(), /域名不在白名单/);
+    assert.equal(captured && captured.url, before, `${h} 被拒时不应发起回源`);
+  }
+  ok('未配置时非白名单域名 403，且不会发起回源');
+
+  for (const env of [{ ALLOWED_HOSTS: undefined }, { ALLOWED_HOSTS: null }]) {
+    res = await worker.fetch(req('/example.com/x'), env);
+    assert.equal(res.status, 403, 'undefined / null 都视为未配置，走默认白名单');
+  }
+  ok('ALLOWED_HOSTS 值为 undefined / null 时仍走默认白名单，不退回开放代理');
+
+  const src = readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8');
+  const dm = /const DEFAULT_ALLOWED_HOSTS = '([^']+)'/.exec(src);
+  assert.ok(dm, 'src/worker.js 必须声明非空默认白名单常量');
+  assert.equal(dm[1], 'github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubusercontent.com,codeload.github.com');
+  ok('配置校验：默认值常量精确为 5 项且非空，实现不以空串作为默认');
+
+  // 显式留空 → 不限制上游域名
+  const emptyValues = ['', '   ', ',', ' , , ', '[]', [], [''], [' ', ',']];
+  for (const v of emptyValues) {
+    res = await worker.fetch(req('/example.com/x'), { ALLOWED_HOSTS: v });
+    assert.equal(res.status, 200, `显式留空 ${JSON.stringify(v)} 应不限制域名`);
+    assert.equal(captured.url, 'https://example.com/x');
+  }
+  ok('显式留空（空串 / 空白 / 全空逗号串 / [] / 空数组字符串）均不限制上游域名');
+
+  // 自定义非空白名单
+  const custom = { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' };
+  res = await worker.fetch(req('/www.baidu.com/'), custom);
+  assert.equal(res.status, 403);
+  res = await worker.fetch(req('/raw.githubusercontent.com/a/b.json'), custom);
+  assert.equal(res.status, 200);
+  res = await worker.fetch(req('/github.com/x'), custom);
+  assert.equal(res.status, 200);
+  ok('自定义白名单精确匹配并支持通配子域');
+
+  const spaced = { ALLOWED_HOSTS: ' GitHub.COM , *.Example.COM , , ' };
+  res = await worker.fetch(req('/github.com/x'), spaced);
+  assert.equal(res.status, 200);
+  res = await worker.fetch(req('/sub.example.com/x'), spaced);
+  assert.equal(res.status, 200);
+  res = await worker.fetch(req('/example.org/x'), spaced);
+  assert.equal(res.status, 403);
+  ok('自定义规则逐项 trim / 转小写，空项被忽略');
+
+  // 链式下载：302 改写后的下一跳同样受白名单约束
+  responder = () => new Response(null, {
+    status: 302, headers: { location: 'https://cdn.example.com/next' },
+  });
+  res = await worker.fetch(req('/github.com/owner/repo/releases/download/v1/app.zip'), {});
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), '/cdn.example.com/next');
+  res = await worker.fetch(req('/cdn.example.com/next'), {});
+  assert.equal(res.status, 403);
+  ok('默认白名单下 302 改写后的下一跳若不在白名单会被 403，需在 ALLOWED_HOSTS 列出');
+  responder = DEFAULT_RESPONDER;
+
+  res = await worker.fetch(req('/down.example.com/x'), OPEN);
   assert.equal(res.status, 403);
   ok('拒绝代理自身域名，避免回环');
 
-  res = await worker.fetch(req('/javascript:alert(1)'), {});
+  res = await worker.fetch(req('/javascript:alert(1)'), OPEN);
   assert.equal(res.status, 400);
   ok('非法目标 URL 返回 400');
 
-  res = await worker.fetch(req('/example.com/x', {}, { method: 'PROPFIND' }), {});
+  res = await worker.fetch(req('/example.com/x', {}, { method: 'PROPFIND' }), OPEN);
   assert.equal(res.status, 405);
   ok('不在白名单的 HTTP 方法返回 405');
 
-  res = await worker.fetch(req('/', {}, { method: 'OPTIONS' }), {});
+  res = await worker.fetch(req('/', {}, { method: 'OPTIONS' }), OPEN);
   assert.equal(res.status, 204);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
   assert.equal(res.headers.get('access-control-allow-methods'), 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
@@ -247,9 +317,9 @@ try {
   assert.equal(res.headers.get('access-control-allow-origin'), null);
   ok('CORS=0 下预检也不返回 ACAO');
 
-  res = await worker.fetch(req('/favicon.ico'), {});
+  res = await worker.fetch(req('/favicon.ico'), OPEN);
   assert.equal(res.status, 204);
-  res = await worker.fetch(req('/robots.txt'), {});
+  res = await worker.fetch(req('/robots.txt'), OPEN);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
   assert.match(await res.text(), /Disallow: \//);
@@ -269,18 +339,18 @@ try {
     '[::ffff:7f00:1]', '[::ffff:127.0.0.1]',
   ];
   for (const h of blockedHosts) {
-    res = await worker.fetch(req('/' + h + '/x'), {});
+    res = await worker.fetch(req('/' + h + '/x'), OPEN);
     assert.equal(res.status, 403, `${h} 应被拒绝`);
   }
   ok(`拒绝 ${blockedHosts.length} 种内网/保留/元数据/变体地址（含 IPv6 ULA、link-local、IPv4-mapped、十进制 IP）`);
 
   // IPv6 zone 标识符不属于合法 URL host，由 URL 解析层直接 400 拒绝
-  res = await worker.fetch(req('/[fe80::1%25eth0]/x'), {});
+  res = await worker.fetch(req('/[fe80::1%25eth0]/x'), OPEN);
   assert.equal(res.status, 400);
   ok('非法 IPv6 zone 标识符由 URL 解析层拒绝');
 
   for (const h of ['example.com', 'raw.githubusercontent.com', '8.8.8.8', '[2606:4700::1111]']) {
-    res = await worker.fetch(req('/' + h + '/x'), {});
+    res = await worker.fetch(req('/' + h + '/x'), OPEN);
     assert.equal(res.status, 200, `${h} 不应被误拦`);
   }
   ok('公网域名与公网 IP 不被误拦，代理主功能不受影响');
@@ -288,6 +358,7 @@ try {
   console.log('\n[环境变量 / Pages Advanced mode]');
   let assetHit = false;
   const assetsEnv = {
+    ...OPEN,
     ASSETS: {
       fetch: async () => {
         assetHit = true;
@@ -327,7 +398,7 @@ try {
 
   console.log('\n[运行时兜底 / DEBUG]');
   const badReq = () => ({ url: 'not a url', method: 'GET', headers: new Headers() });
-  res = await worker.fetch(badReq(), {});
+  res = await worker.fetch(badReq(), OPEN);
   assert.equal(res.status, 500);
   const safe = await res.text();
   assert.match(safe, /Worker 运行出错/);
