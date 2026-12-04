@@ -25,14 +25,14 @@ let passed = 0;
 const ok = (name) => { console.log('  ✓ ' + name); passed++; };
 
 // 真实执行首页内联脚本，验证「输入链接 → 新窗口」的完整交互
-function runHome(input, popupBlocked = false) {
+function runHome(input, openReturnsNull = false) {
   const code = HOME.match(/<script>([\s\S]*?)<\/script>/)[1];
   let opened = null, href = null, handler = null, prevented = false;
   const inputEl = { value: input };
   const document = {
     getElementById: (id) => id === 'u' ? inputEl : { addEventListener: (ev, fn) => { handler = fn; } },
   };
-  const window = { open: (url, target, feat) => { opened = { url, target, feat }; return popupBlocked ? null : {}; } };
+  const window = { open: (url, target, feat) => { opened = { url, target, feat }; return openReturnsNull ? null : {}; } };
   const location = { set href(v) { href = v; } };
   new Function('document', 'window', 'location', code)(document, window, location);
   handler({ preventDefault() { prevented = true; } });
@@ -57,8 +57,9 @@ try {
   assert.match(inline[1], /window\.open/);
   assert.match(inline[1], /_blank/);
   assert.match(inline[1], /noreferrer/);
+  assert.ok(!/location\s*\.\s*href\s*=/.test(inline[1]), '首页不得再用当前页跳转兜底');
   assert.match(home, /name="referrer" content="no-referrer"/);
-  ok('内联交互脚本语法有效，新窗口同时带 noopener + noreferrer，页面禁用 referrer');
+  ok('内联交互脚本语法有效，新窗口带 noopener + noreferrer，旧窗口不跳转');
 
   for (const token of ['#121212', '#3b3b3b', '#414141', '#6f706f', '526px', '54px', '14vh', '64px']) {
     assert.ok(home.includes(token), `首页缺少截图参数 ${token}`);
@@ -88,10 +89,10 @@ try {
   }
   ok('首页交互：空输入与非 http(s) 协议不跳转，不静默改协议');
 
-  const blocked = runHome('example.com/x', true);
-  assert.equal(blocked.opened.url, '/example.com/x');
-  assert.equal(blocked.href, '/example.com/x');
-  ok('首页交互：弹窗被浏览器拦截时当前页兜底跳转');
+  const nullOpen = runHome('example.com/x', true);
+  assert.equal(nullOpen.opened.url, '/example.com/x');
+  assert.equal(nullOpen.href, null);
+  ok('首页交互：noopener 使 open 返回 null 时，旧窗口仍不跳转');
 
   res = await worker.fetch(req('/index.html'), {});
   assert.equal(await res.text(), HOME);

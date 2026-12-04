@@ -42,8 +42,9 @@
     var i = v.indexOf('://');
     var rest = (i === -1 ? v : v.slice(i + 3)).replace(/^\/+/, '');
     if (!rest) return;
-    var w = window.open('/' + rest, '_blank', 'noopener,noreferrer');
-    if (!w) { location.href = '/' + rest; }
+    // noopener 会让 window.open() 恒返回 null，不能用它判断弹窗是否被拦截；
+    // 且交互要求旧窗口保持不动，因此不做 location.href 兜底。
+    window.open('/' + rest, '_blank', 'noopener,noreferrer');
   });
 </script>
 </body>

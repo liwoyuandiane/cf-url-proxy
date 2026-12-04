@@ -1,7 +1,7 @@
 # cf-url-proxy
 
-[![CI](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/ci.yml)
-[![Deploy](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/deploy.yml/badge.svg)](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/deploy.yml)
+[![代码校验](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/ci.yml)
+[![部署](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/deploy.yml/badge.svg)](https://github.com/liwoyuandiane/cf-url-proxy/actions/workflows/deploy.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## About / 项目介绍
@@ -15,7 +15,7 @@ https://你的域名/raw.githubusercontent.com/user/repo/main/index.json
 
 仓库根目录即项目目录（GitHub 仓库名固定为 `cf-url-proxy`）。源码只有两份：`src/worker.js`（代理逻辑）与 `index.html`（首页）；`scripts/build.mjs` 把首页注入逻辑，生成根目录 `_worker.js` —— 这一份产物同时用于 **Cloudflare Workers**、**Cloudflare Pages**（Advanced mode 入口）与 Dashboard 直接粘贴。产物已入库，CI 强制校验与源码同步，不存在两套代码各改各的。
 
-首页是极简深色输入框（`#121212` 背景、526×54px 直角框、距顶 14vh）：粘贴链接后按**回车**或点右侧 **→**，直接在新窗口打开代理地址；若浏览器拦截弹窗则退回当前页跳转。
+首页是极简深色输入框（`#121212` 背景、526×54px 直角框、距顶 14vh）：粘贴链接后按**回车**或点右侧 **→**，直接在新窗口打开代理地址，当前页保持不动。
 
 > 与同类项目的定位差异、以及本仓库相对它们的取舍，见 [同类项目对比](#同类项目对比)。安全边界与已知限制见 [SECURITY.md](SECURITY.md)。
 
@@ -108,7 +108,7 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 | `.github/workflows/deploy.yml` | push 到 `main`、手动 | `verify` 通过后并行部署 Worker 与 Pages |
 | `.github/dependabot.yml` | 每月 | 自动跟踪并更新 Actions 版本（本项目零运行时依赖） |
 
-使用 `actions/checkout@v6`、`actions/setup-node@v4`、`cloudflare/wrangler-action@v4`。Pages 部署目录 `dist/` 由 `scripts/build.mjs` 生成，只含 `_worker.js` + `index.html`，已加入 `.gitignore`，不入库。
+使用 `actions/checkout@v7`、`actions/setup-node@v6`、`cloudflare/wrangler-action@v4`。Pages 部署目录 `dist/` 由 `scripts/build.mjs` 生成，只含 `_worker.js` + `index.html`，已加入 `.gitignore`，不入库。
 
 > **为什么 CI 先 `--check` 再 `build`**：如果顺序反过来，`build` 会用源码覆盖已提交的 `_worker.js`，同步校验就永远通过，等于形同虚设。先校验才能真正拦住「改了源码忘重新生成产物」的提交；CI 还会用 `git diff --exit-code -- _worker.js` 再确认一次构建没有改动入库产物。
 
