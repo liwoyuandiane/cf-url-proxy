@@ -60,14 +60,14 @@ curl -L -C - -O https://你的域名/github.com/owner/repo/releases/download/v1/
 
 ### A. GitHub Actions 自动部署（本仓库主要方式）
 
-在 GitHub 仓库配置好下列变量/密钥后，**每次 push 到 `main` 自动同步部署到 Cloudflare Workers 与 Pages**，无需本地执行命令。
+在 GitHub 仓库配置好下列变量/密钥后，**每次 push 到 `main` 默认只部署 Cloudflare Pages**；需要改为部署 Workers 时，把仓库变量 `DEPLOY_TARGET` 设为 `workers`（见下文「部署目标」）。两种目标互斥，一次运行只执行一条部署命令，不会同时部署两者。无需本地执行命令。
 
 #### 1. 一次性前置准备
 
-1. **创建 API Token**：Cloudflare Dashboard → My Profile → API Tokens → Create Token → **Create Custom Token**，Account 范围至少勾选 `Workers Scripts: Edit` 与 `Cloudflare Pages: Edit`（分别对应 Worker、Pages 部署，缺一会导致对应部署失败）；建议同时给 `Account Settings: Read`，便于 wrangler 探测账号。Account Resources 选 `Include → 只选要部署的那个账号`，不需要 Zone / DNS 权限。官方模板 **Edit Cloudflare Workers** 不含 `Cloudflare Pages: Edit`，直接套用会让 Pages 部署失败。首次创建 Worker 可能需要 product-level **Admin** 权限。Token 只显示一次，立即复制。
+1. **创建 API Token**：Cloudflare Dashboard → My Profile → API Tokens → Create Token → **Create Custom Token**，Account 范围至少勾选 `Cloudflare Pages: Edit`（对应默认的 Pages 部署）；若会通过 `DEPLOY_TARGET=workers` 部署 Workers，还需 `Workers Scripts: Edit`。建议同时给 `Account Settings: Read`，便于 wrangler 探测账号。Account Resources 选 `Include → 只选要部署的那个账号`，不需要 Zone / DNS 权限。官方模板 **Edit Cloudflare Workers** 不含 `Cloudflare Pages: Edit`，直接套用会让默认的 Pages 部署失败。首次创建 Worker 可能需要 product-level **Admin** 权限。Token 只显示一次，立即复制。
 2. **取 Account ID**：Workers & Pages → Overview 页面右侧。
 3. **在 GitHub 配置**：仓库 → Settings → Secrets and variables → Actions，按下表添加。
-4. **预建 Pages 项目**（仅首次，二选一）：在 Cloudflare 控制台创建名为 `cf-url-proxy` 的 Pages 项目，或本地执行 `npx wrangler pages project create cf-url-proxy --production-branch=main`。
+4. **预建 Pages 项目**（仅默认 Pages 目标需要，首次二选一）：在 Cloudflare 控制台创建名为 `cf-url-proxy` 的 Pages 项目，或本地执行 `npx wrangler pages project create cf-url-proxy --production-branch=main`。切到 Workers 目标时不需要 Pages 项目。
 5. **不要同时启用 Cloudflare 自带的 Git 集成**：本项目由 Actions 负责部署，双重部署会互相覆盖。
 
 #### 2. GitHub 变量 / 密钥清单
@@ -77,13 +77,29 @@ curl -L -C - -O https://你的域名/github.com/owner/repo/releases/download/v1/
 | Secrets | `CLOUDFLARE_API_TOKEN` | 是 | 上一步创建的 API Token，仅存于 GitHub Secrets，代码与配置文件中不出现 |
 | Secrets | `CLOUDFLARE_ACCOUNT_ID` | 是 | Cloudflare Account ID |
 | Variables | `CLOUDFLARE_PAGES_PROJECT` | 否 | Pages 项目名，默认 `cf-url-proxy`；留空即使用默认值 |
+| Variables | `DEPLOY_TARGET` | 否 | 部署目标：不设置 = 只部署 Pages（默认）；设为 `workers` = 只部署 Workers |
 
 > 这两类 Secret 是**部署凭证**，与下面「Cloudflare 运行时变量」是两回事，不要混填。
 
-#### 3. 触发与流程
+#### 3. 部署目标：默认 Pages，可切 Workers
 
-- `push` 到 `main`：`verify`（**先校验入库产物同步** → 生成 `dist/` → 4 个 JS 语法检查 → 58 项自检）通过后，**并行**执行 `deploy-worker`（`wrangler deploy`）与 `deploy-pages`（`wrangler pages deploy dist`）。
-- 在 Actions 页手动 **Run workflow**（`workflow_dispatch`）可随时补一次部署。
+一次运行**只执行一条部署命令**，不会同时部署 Workers 与 Pages。目标按以下优先级解析：
+
+| 优先级 | 来源 | 取值 | 结果 |
+|---|---|---|---|
+| 1 | 手动 Run workflow 的 `target` 下拉 | `pages` / `workers` | 临时覆盖，只影响本次运行 |
+| 2 | 仓库 Variable `DEPLOY_TARGET` | `workers` / `pages` / 未设置 | `workers` → 只部署 Workers；`pages` 或未设置 → 只部署 Pages |
+| 3 | 兜底默认值 | — | 只部署 Pages |
+
+- `push` 到 `main` 时没有手动输入，直接读 `DEPLOY_TARGET`；**不配置该变量即默认只部署 Pages**。
+- 手动运行时下拉默认是 `跟随仓库变量`（沿用变量配置）；显式选 `pages` / `workers` 则临时覆盖。
+- 变量填了 `pages` / `workers` 之外的值，「校验部署目标」步骤会直接报错，不会静默跳过部署。
+- 切换目标后，另一端已部署的资源不会被删除，但会停止更新（例如改为 Workers 后，Pages 版本停留在切换前的 commit）。
+
+#### 4. 触发与流程
+
+- `push` 到 `main`：`verify`（**先校验入库产物同步** → 生成 `dist/` → 4 个 JS 语法检查 → 58 项自检）通过后，单个 `deploy` job 按部署目标执行**一条**命令：Pages 用 `wrangler pages deploy dist`（默认），Workers 用 `wrangler deploy`。
+- 在 Actions 页手动 **Run workflow**（`workflow_dispatch`）可随时补一次部署，并用 `target` 下拉临时指定本次目标。
 - 任何一步失败都不会部署；缺少 Secret 时部署 job 会明确报错。
 - 两个 workflow 都设了 `concurrency`：部署任务按序排队、不被中途取消，避免连续 push 互相覆盖。
 
@@ -107,10 +123,10 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 | 文件 | 触发 | 作用 |
 |---|---|---|
 | `.github/workflows/ci.yml` | PR、push 到非 main 分支、手动 | 只校验：同步校验 → build → 语法 → 58 项自检，不部署 |
-| `.github/workflows/deploy.yml` | push 到 `main`、手动 | `verify` 通过后并行部署 Worker 与 Pages |
+| `.github/workflows/deploy.yml` | push 到 `main`、手动 | `verify` 通过后按部署目标只执行一条部署命令（默认 Pages，可切 Workers） |
 | `.github/dependabot.yml` | 每月 | 自动跟踪并更新 Actions 版本（本项目零运行时依赖） |
 
-使用 `actions/checkout@v7`、`actions/setup-node@v6`、`cloudflare/wrangler-action@v4`。Pages 部署目录 `dist/` 由 `scripts/build.mjs` 生成，只含 `_worker.js` + `index.html`，已加入 `.gitignore`，不入库。
+使用 `actions/checkout@v7`、`actions/setup-node@v6`、`cloudflare/wrangler-action@v4`。Pages 部署目录 `dist/` 由 `scripts/build.mjs` 生成，只含 `_worker.js` + `index.html`，已加入 `.gitignore`，不入库。部署目标由 `env.TARGET` 单一值决定，`command` 二选一，因此不存在两条部署命令并发的可能。
 
 > **为什么 CI 先 `--check` 再 `build`**：如果顺序反过来，`build` 会用源码覆盖已提交的 `_worker.js`，同步校验就永远通过，等于形同虚设。先校验才能真正拦住「改了源码忘重新生成产物」的提交；CI 还会用 `git diff --exit-code -- _worker.js` 再确认一次构建没有改动入库产物。
 
@@ -232,7 +248,7 @@ npm run verify    # check + test，提交前跑一次
 | `AlexeiLeery/web-proxy` | — | 智能重试、HTML/CSS/M3U8 链接重写、差异化缓存、媒体优化 | 内容改写会破坏下载流式透传，不采纳 |
 | `yebin-xu/flareprox` | MIT | Python 脚本批量创建 Worker、query/header 两种目标传参、IP 轮换 | 面向不同场景，仅记录 |
 
-**本项目相对同类的主要优势**：单一逻辑源 + 一份生成物通吃三种部署、零第三方依赖、58 项可离线运行的自检（含首页交互真实执行）、CI 强制校验产物同步、Workers 与 Pages 双线自动部署。
+**本项目相对同类的主要优势**：单一逻辑源 + 一份生成物通吃三种部署、零第三方依赖、58 项可离线运行的自检（含首页交互真实执行）、CI 强制校验产物同步、默认 Pages 单线自动部署且可一键切换 Workers。
 
 **主要差异**：同类项目多为「粘贴即用」的单文件或 Service Worker 语法；本项目坚持 ESM + 构建注入 + 产物入库，换来的是可测试的工程化结构。
 
@@ -257,6 +273,7 @@ npm run verify    # check + test，提交前跑一次
 | 13 | P1 | 新增 `.gitattributes` 锁定 LF：Windows 全局 `core.autocrlf=true` 会在检出时把 `_worker.js` 转成 CRLF，令 `build.mjs --check` 的逐字节比对与 CI 的 `git diff --exit-code` 误报产物不同步 |
 | 14 | P0 | `ALLOWED_HOSTS` 改为默认 GitHub 系 5 项白名单 + 三态解析（未设置 / 显式留空 / 自定义）；`SECURITY.md` 内容并入 README 后删除；自检 40 → 47 |
 | 15 | P2 | 深度优化（零外部行为变更）：正则 / 查表 / 小数组提为模块级常量，消除 `isPrivate()` 8 处冗余 `endsWith`，CORS 方法串由 `PROXY_METHODS` 派生；`build.mjs` 改函数式 replacement 消除 `$&` 特殊序列隐患并用 `Error.cause` 保留原始堆栈；自检 47 → 58 项；修正 README 的 API Token 权限说明 |
+| 16 | P1 | 部署改为单一目标：默认只部署 Pages，通过 `DEPLOY_TARGET` 变量或手动 `target` 下拉切换为 Workers；两个部署 job 合并为一个、`command` 二选一，杜绝同时部署两者；README 同步部署行为说明 |
 
 ## 仓库
 
@@ -269,7 +286,7 @@ git commit -m "your message"
 git push origin main
 ```
 
-`git add .` 会带上 `.assetsignore`、`.gitignore`、`.github/workflows/*.yml` 等隐藏/嵌套文件；`dist/`、`.workbuddy/`、`.env*` 已被 `.gitignore` 排除，不会误传。推送到 `main` 后 Actions 自动部署 Workers 与 Pages。
+`git add .` 会带上 `.assetsignore`、`.gitignore`、`.github/workflows/*.yml` 等隐藏/嵌套文件；`dist/`、`.workbuddy/`、`.env*` 已被 `.gitignore` 排除，不会误传。推送到 `main` 后 Actions 默认只部署 Pages（设 `DEPLOY_TARGET=workers` 则只部署 Workers）。
 
 ## 协议
 

@@ -4,11 +4,21 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      target:
+        description: '本次部署目标（选「跟随仓库变量」则读取 DEPLOY_TARGET）'
+        type: choice
+        required: true
+        default: '跟随仓库变量'
+        options:
+          - '跟随仓库变量'
+          - 'pages'
+          - 'workers'
 
 permissions:
   contents: read
 
-# 部署不取消、按序排队，避免连续 push 造成 two jobs 互相覆盖
+# 部署不取消、按序排队，避免连续 push 造成部署互相覆盖
 concurrency:
   group: deploy-${{ github.ref }}
   cancel-in-progress: false
@@ -39,38 +49,34 @@ jobs:
       - name: 运行自检
         run: node scripts/test.mjs
 
-  deploy-worker:
-    name: 部署 Workers
+  deploy:
+    name: 部署到 Cloudflare
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # 手动选 pages / workers 时临时覆盖仓库变量；选「跟随仓库变量」或 push 触发时读 vars.DEPLOY_TARGET；
+      # 变量未配置则默认 pages。目标解析为单一值，因此永远只执行一条部署命令。
+      TARGET: ${{ (github.event.inputs.target == 'pages' || github.event.inputs.target == 'workers') && github.event.inputs.target || vars.DEPLOY_TARGET || 'pages' }}
+      PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'cf-url-proxy' }}
     steps:
+      - name: 校验部署目标
+        run: |
+          case "$TARGET" in
+            pages)   echo "本次部署目标：Cloudflare Pages（$PAGES_PROJECT）" ;;
+            workers) echo "本次部署目标：Cloudflare Workers" ;;
+            *) echo "::error::DEPLOY_TARGET 只能是 pages 或 workers，当前值：$TARGET"; exit 1 ;;
+          esac
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
           node-version: '20'
-      - name: 部署 Cloudflare Workers
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
-
-  deploy-pages:
-    name: 部署 Pages
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '20'
+      # build 幂等；Workers 目标下也会生成 dist/，但不参与该目标的部署
       - name: 生成 Pages 部署目录 dist/
         run: node scripts/build.mjs
-      - name: 部署 Cloudflare Pages
+      - name: 部署${{ env.TARGET == 'workers' && ' Workers' || ' Pages' }}
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT || 'cf-url-proxy' }} --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
+          command: "${{ env.TARGET == 'workers' && 'deploy' || format('pages deploy dist --project-name={0} --branch={1} --commit-hash={2}', env.PAGES_PROJECT, github.ref_name, github.sha) }}"
