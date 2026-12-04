@@ -150,6 +150,15 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 
 在 **Worker → Settings → Variables** 或 **Pages → Settings → Environment variables** 里配置；Worker 也可写进 `wrangler.toml` 的 `[vars]`（当前全部注释）。除 `ALLOWED_HOSTS` 外，其余变量不设置即按默认行为运行。
 
+> **注意：改完变量必须重新部署，否则不生效**（最常见的「明明加了 `ALLOWED_HOSTS`，访问还是 `403 域名不在白名单`」的原因）。
+>
+> Pages / Workers 的运行时变量是**按部署快照绑定**的：在控制台新增或修改变量只影响之后的部署，正在线上运行的那次部署仍使用修改之前的配置 —— 也就是 `ALLOWED_HOSTS` 未设置，回落到默认 GitHub 白名单。重新部署二选一：
+>
+> 1. **最快**：Cloudflare Dashboard → Workers & Pages → 项目 → **Deployments** → 最新一条生产部署右侧 `⋯` → **Retry deployment**（不改代码、不用 git 推送）。
+> 2. GitHub → Actions → **部署到 Cloudflare** → **Run workflow**（`target` 选 `pages`），或 push 一次 `main`，让 Actions 重新部署。
+>
+> 另外确认变量填在「**生产**」标签页：`xxx.pages.dev` 主域名用的是生产环境变量，「预览基础」只作用于分支预览部署。GitHub 仓库的 Variables / Secrets 是部署凭证，把 `ALLOWED_HOSTS` 填到 GitHub **不会**注入运行时。
+
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `HOME_TITLE` | `index.html` 内的 `<title>`（文件下载服务） | 首页标题，对 `& < > " '` 做 HTML 转义；设置后优先用内嵌首页 |
@@ -171,6 +180,8 @@ npx wrangler pages deploy dist --project-name=cf-url-proxy --branch=main    # Pa
 | 空列表（数组形式，编程配置 / 自检） | `[]`、`[""]`、`["  ", ","]` |
 
 > 默认值是**一份具体的白名单**，绝不会被当作「留空」处理：`ALLOWED_HOSTS` 未设置与显式设为空是两个不同状态。值为 `undefined` / `null` 同样按「未设置」处理，走默认白名单。
+>
+> 对应到控制台操作：**「删掉这个变量」= 回到默认 GitHub 白名单，不等于不限制**；想不限制就把值清空（或填 `[]`）后重新部署。只想放行 `google.com` 就填 `google.com`，想连子域一起放行填 `*.google.com`（该写法同时匹配裸域）；要保留 GitHub 再加自己的域名，必须把上表 5 项默认规则与新域名一起写全（整体替换，不是追加）。值里不要带引号，也不要写成 `ALLOWED_HOSTS=google.com` 这样的键值对 —— 这些字符会成为主机名的一部分，永远匹配不上。
 
 **示例**（写在 `wrangler.toml` 的 `[vars]` 下，或在控制台 Variables 里填值）：
 
