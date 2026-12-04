@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   verify:
+    name: 校验代码
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,6 +40,7 @@ jobs:
         run: node scripts/test.mjs
 
   deploy-worker:
+    name: 部署 Workers
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -55,6 +57,7 @@ jobs:
           command: deploy
 
   deploy-pages:
+    name: 部署 Pages
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
