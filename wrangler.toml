@@ -6,10 +6,14 @@ compatibility_date = "2026-12-03"
 
 # 运行时变量也可以在 Dashboard → Settings → Variables 里配，或取消注释写进本文件。
 # 部署凭证（CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）只放 GitHub Secrets，绝不写在这里。
-# ALLOWED_HOSTS 未设置 = 默认 GitHub 系 5 项白名单；显式设为空字符串才不限制上游域名。
+# ALLOWED_HOSTS 未设置 / 留空 = 默认 GitHub 系 5 项白名单；单独填 "all" 才允许所有主机。
+# 版本号以 package.json 为准：每次更新必须同步 package.json / src/worker.js / index.html 三处并重新 build。
 # [vars]
 # HOME_TITLE = "文件下载服务"
 # ALLOWED_HOSTS = "github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubusercontent.com,codeload.github.com"
-# ALLOWED_HOSTS = ""    # 显式留空 = 不限制上游域名（开放代理，谨慎）
+# ALLOWED_HOSTS = "all"   # 明确允许所有主机（开放代理，谨慎）；留空不等于允许所有
+# ICP_BEIAN = "粤ICP备12345678号"
+# ICP_BEIAN_URL = "https://beian.miit.gov.cn/"
+# APP_VERSION = "2.0.0"
 # CORS = "0"
 # DEBUG = "1"      # 排错用：把异常堆栈返回给客户端，生产环境勿开

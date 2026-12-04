@@ -5,8 +5,12 @@ import { readFileSync } from 'node:fs';
 import worker from '../_worker.js';
 
 const HOME = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-// 代理逻辑用例不关心白名单，显式留空以隔离；三态语义由专门用例覆盖
-const OPEN = { ALLOWED_HOSTS: '' };
+const SRC = readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8');
+const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const APP_VERSION = PKG.version;
+// 代理逻辑用例不关心白名单，用明确的 "all" 放行所有上游域名；
+// 白名单语义（默认 / 留空 / all / 自定义）由专门用例覆盖
+const OPEN = { ALLOWED_HOSTS: 'all' };
 
 const DEFAULT_RESPONDER = () => new Response('upstream-body', {
   status: 200,
@@ -71,6 +75,61 @@ try {
     assert.ok(home.includes(token), `首页缺少截图参数 ${token}`);
   }
   ok('首页样式对齐截图（配色 / 526×54 / 距顶 14vh / 64px 按钮）');
+
+  assert.match(home, /<footer class="footer">/);
+  assert.match(home, /position: fixed; bottom: 14px/);
+  assert.match(home, /text-align: center/);
+  assert.match(home, /<span class="beian" id="beian" hidden><\/span>/);
+  assert.match(home, new RegExp('<span class="version" id="version">v' +
+    APP_VERSION.replace(/\./g, '\\.') + '</span>'));
+  ok('首页底部居中备案位（默认隐藏）与版本号展示位齐备');
+
+  assert.ok(SRC.includes(`const DEFAULT_APP_VERSION = '${APP_VERSION}'`),
+    'src/worker.js 的 DEFAULT_APP_VERSION 必须与 package.json version 一致');
+  assert.ok(home.includes(`v${APP_VERSION}`), 'index.html 展示的版本号必须与 package.json 一致');
+  ok('版本号三处一致：package.json / src/worker.js / index.html');
+
+  res = await worker.fetch(req('/'), { ICP_BEIAN: '粤ICP备12345678号' });
+  let foot = await res.text();
+  assert.match(foot, /粤ICP备12345678号/);
+  assert.match(foot, /href="https:\/\/beian\.miit\.gov\.cn\/"/);
+  assert.match(foot, /rel="noopener noreferrer nofollow"/);
+  assert.ok(!foot.includes('<span class="beian" id="beian" hidden>'), '备案占位符应被替换');
+  assert.match(foot, new RegExp('v' + APP_VERSION.replace(/\./g, '\\.') + '</span>'));
+  ok('ICP_BEIAN 注入底部备案信息（默认工信部链接 + noopener）');
+
+  res = await worker.fetch(req('/'), {
+    ICP_BEIAN: '  粤ICP备87654321号  ',
+    ICP_BEIAN_URL: 'https://example.com/beian',
+  });
+  foot = await res.text();
+  assert.match(foot, />粤ICP备87654321号<\/a>/);
+  assert.match(foot, /href="https:\/\/example\.com\/beian"/);
+  ok('ICP_BEIAN 去空白，ICP_BEIAN_URL 可自定义链接');
+
+  res = await worker.fetch(req('/'), {
+    ICP_BEIAN: '<script>alert(1)</script>"\'',
+    ICP_BEIAN_URL: 'javascript:alert(1)',
+  });
+  foot = await res.text();
+  assert.match(foot, /&lt;script&gt;alert\(1\)&lt;\/script&gt;&quot;&#39;/);
+  assert.ok(!foot.includes('<script>alert(1)'));
+  assert.match(foot, /href="https:\/\/beian\.miit\.gov\.cn\/"/);
+  ok('备案文本 HTML 转义，非法协议链接回落工信部，无属性注入');
+
+  res = await worker.fetch(req('/'), { APP_VERSION: '9.9.9' });
+  foot = await res.text();
+  assert.match(foot, /<span class="version" id="version">v9\.9\.9<\/span>/);
+  assert.ok(!foot.includes('v' + APP_VERSION + '</span>'));
+  ok('APP_VERSION 覆盖首页版本号');
+
+  res = await worker.fetch(req('/'), { APP_VERSION: APP_VERSION });
+  assert.equal(await res.text(), HOME, '版本号等于默认值时首页仍与 index.html 逐字节一致');
+  ok('APP_VERSION 等于默认值时首页保持逐字节一致');
+
+  res = await worker.fetch(req('/'), { HOME_TITLE: 'a$&b' });
+  assert.match(await res.text(), /<title>a\$&amp;b<\/title>/);
+  ok('HOME_TITLE 含 $& 时不被 String.replace 特殊序列解释');
 
   const homeCases = [
     ['https://example.com/a.zip', '/example.com/a.zip'],
@@ -275,7 +334,7 @@ try {
   assert.equal(res.headers.get('content-range'), 'bytes 0-9/100');
   ok('302 响应同样清理压缩声明，其余响应头（content-range）原样透传');
 
-  console.log('\n[ALLOWED_HOSTS：默认值 / 显式留空 / 自定义]');
+  console.log('\n[ALLOWED_HOSTS：默认值 / 留空 / all / 自定义]');
   responder = DEFAULT_RESPONDER;
 
   // 未设置 → 默认 5 项白名单（绝不能被当成留空）
@@ -305,20 +364,45 @@ try {
   }
   ok('ALLOWED_HOSTS 值为 undefined / null 时仍走默认白名单，不退回开放代理');
 
-  const src = readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8');
-  const dm = /const DEFAULT_ALLOWED_HOSTS = '([^']+)'/.exec(src);
+  const dm = /const DEFAULT_ALLOWED_HOSTS = '([^']+)'/.exec(SRC);
   assert.ok(dm, 'src/worker.js 必须声明非空默认白名单常量');
   assert.equal(dm[1], 'github.com,raw.githubusercontent.com,*.githubusercontent.com,objects.githubusercontent.com,codeload.github.com');
-  ok('配置校验：默认值常量精确为 5 项且非空，实现不以空串作为默认');
+  assert.ok(SRC.includes("const ALLOW_ALL_HOSTS = 'all'"), '必须声明明确的允许所有取值 all');
+  assert.ok(!/ALLOW_ALL_HOSTS\s*=\s*'\*'/.test(SRC), '允许所有的取值不能是 *');
+  ok('配置校验：默认白名单精确为 5 项且非空，允许所有的取值为明确的 "all"');
 
-  // 显式留空 → 不限制上游域名
+  // 留空（空串 / 空白 / 全空逗号串 / [] / 空数组字符串）一律回落默认白名单，
+  // 绝不再表示「允许所有」——控制台里一个空变量不会意外把服务变成开放代理
   const emptyValues = ['', '   ', ',', ' , , ', '[]', [], [''], [' ', ',']];
   for (const v of emptyValues) {
     res = await worker.fetch(req('/example.com/x'), { ALLOWED_HOSTS: v });
-    assert.equal(res.status, 200, `显式留空 ${JSON.stringify(v)} 应不限制域名`);
+    assert.equal(res.status, 403, `留空 ${JSON.stringify(v)} 应回落默认白名单并拒绝 example.com`);
+    assert.match(await res.text(), /域名不在白名单/);
+    res = await worker.fetch(req('/github.com/x'), { ALLOWED_HOSTS: v });
+    assert.equal(res.status, 200, `留空 ${JSON.stringify(v)} 应仍放行默认白名单主机`);
+  }
+  ok('留空（空串 / 空白 / 全空逗号串 / [] / 空数组字符串）一律回落默认白名单，不再是不限制');
+
+  // 明确的 "all" 才允许所有主机；大小写与首尾空格兼容
+  for (const v of ['all', 'ALL', ' all ', 'All']) {
+    res = await worker.fetch(req('/example.com/x'), { ALLOWED_HOSTS: v });
+    assert.equal(res.status, 200, `${JSON.stringify(v)} 应允许所有主机`);
     assert.equal(captured.url, 'https://example.com/x');
   }
-  ok('显式留空（空串 / 空白 / 全空逗号串 / [] / 空数组字符串）均不限制上游域名');
+  ok('ALLOWED_HOSTS=all（含大小写与首尾空格）明确允许所有主机');
+
+  // '*' 不是允许所有的取值：与 *.example.com 通配语法冲突，按普通规则处理
+  res = await worker.fetch(req('/example.com/x'), { ALLOWED_HOSTS: '*' });
+  assert.equal(res.status, 403);
+  assert.match(await res.text(), /域名不在白名单/);
+  ok('ALLOWED_HOSTS=* 不被识别为允许所有，按普通规则拒绝（请用 all）');
+
+  // all 必须单独作为整个值：与其他域名混写时只是普通规则，不能意外开放
+  for (const v of ['github.com,all', 'all,github.com', '*,all']) {
+    res = await worker.fetch(req('/example.com/x'), { ALLOWED_HOSTS: v });
+    assert.equal(res.status, 403, `${v} 不应意外开放代理`);
+  }
+  ok('all 与其他域名混写时不开放代理，避免误配');
 
   // 自定义非空白名单
   const custom = { ALLOWED_HOSTS: 'github.com,*.githubusercontent.com' };
@@ -497,6 +581,18 @@ try {
   assert.equal(assetHit, false);
   assert.match(await res.text(), /<title>配置了标题<\/title>/);
   ok('HOME_TITLE 优先于 ASSETS，配置一定生效');
+
+  assetHit = false;
+  res = await worker.fetch(req('/'), { ...assetsEnv, ICP_BEIAN: '粤ICP备12345678号' });
+  assert.equal(assetHit, false);
+  assert.match(await res.text(), /粤ICP备12345678号/);
+  ok('Pages：配置 ICP_BEIAN 时优先内嵌首页，ASSETS 不会覆盖备案信息');
+
+  assetHit = false;
+  res = await worker.fetch(req('/'), { ...assetsEnv, APP_VERSION: '9.9.9' });
+  assert.equal(assetHit, false);
+  assert.match(await res.text(), /v9\.9\.9/);
+  ok('Pages：配置 APP_VERSION 时优先内嵌首页，ASSETS 不会覆盖版本号');
 
   console.log('\n[运行时兜底 / DEBUG]');
   const badReq = () => ({ url: 'not a url', method: 'GET', headers: new Headers() });
