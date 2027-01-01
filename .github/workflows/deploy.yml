@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '20'
       # 先校验入库产物，再生成 Pages 目录；顺序反了会让同步校验失效
@@ -68,7 +68,7 @@ jobs:
             *) echo "::error::DEPLOY_TARGET 只能是 pages 或 workers，当前值：$TARGET"; exit 1 ;;
           esac
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '20'
       # build 幂等；Workers 目标下也会生成 dist/，但不参与该目标的部署
